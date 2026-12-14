@@ -207,7 +207,7 @@ module ActiveRecord
     # * Grouped values: This returns an ordered hash of the values and groups them. It
     #   takes either a column name, or the name of a belongs_to association.
     #
-    #      values = Person.group('last_name').maximum(:age)
+    #      values = Person.group(:last_name).maximum(:age)
     #      puts values["Drake"]
     #      # => 43
     #
@@ -233,7 +233,11 @@ module ActiveRecord
         end
       end
 
-      if has_include?(column_name)
+      if distinct_on_values.any?
+        relation = model.unscoped.from(self, model.table_name)
+        relation.async! if @async
+        relation.calculate(operation, column_name)
+      elsif has_include?(column_name)
         relation = apply_join_dependency
 
         if operation == "count"
@@ -244,7 +248,7 @@ module ActiveRecord
           # PostgreSQL: ORDER BY expressions must appear in SELECT list when using DISTINCT
           if group_values.empty?
             relation.order_values = []
-            relation.default_order_values = []
+            relation.fallback_order_values = []
           end
         end
 
@@ -433,7 +437,7 @@ module ActiveRecord
             if !distinct
               distinct = distinct_select?(select_for_count) if group_values.empty?
             elsif group_values.any? || select_values.empty? && order_values.empty?
-              column_name = primary_key
+              column_name = primary_key unless model.composite_primary_key?
             end
           elsif distinct_select?(column_name)
             distinct = nil
@@ -474,7 +478,7 @@ module ActiveRecord
           query_builder = build_count_subquery(spawn, column_name, distinct)
         else
           # PostgreSQL doesn't like ORDER BY when there are no GROUP BY
-          relation = except(:order, :default_order).distinct!(false)
+          relation = except(:order, :fallback_order).distinct!(false)
 
           column = relation.aggregate_column(column_name)
           select_value = operation_over_aggregate_column(column, operation, distinct)
@@ -584,10 +588,8 @@ module ActiveRecord
             end
 
             key_types = group_columns.each_with_object({}) do |(aliaz, col_name), types|
-              types[aliaz] = col_name.try(:type_caster) ||
-                type_for(col_name) do
-                  calculated_data.column_types.fetch(aliaz, Type.default_value)
-                end
+              result_type = proc { calculated_data.column_types.fetch(aliaz, Type.default_value) }
+              types[aliaz] = col_name.try(:type_caster, &result_type) || type_for(col_name, &result_type)
             end
 
             hash_rows = calculated_data.cast_values(key_types).map! do |row|
@@ -632,7 +634,7 @@ module ActiveRecord
         else
           join_dependencies = nil
           columns.map.with_index do |column, i|
-            column.try(:type_caster) ||
+            column.try(:type_caster) { result.column_types[i] || Type.default_value } ||
               model.attribute_types.fetch(name = result.columns[i]) do
                 join_dependencies ||= build_join_dependencies
                 lookup_cast_type_from_join_dependencies(name, join_dependencies) ||
@@ -682,7 +684,7 @@ module ActiveRecord
         if column_name == :all
           column_alias = Arel.star
           relation.select_values = [ FinderMethods::ONE_AS_ONE_LITERAL ] unless distinct
-          relation = relation.except(:order, :default_order)
+          relation = relation.except(:order, :fallback_order)
         else
           column_alias = COUNT_COLUMN_ALIAS
           relation.select_values = [ relation.aggregate_column(column_name).as(column_alias) ]

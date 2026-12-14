@@ -35,6 +35,9 @@ module ActiveRecord
             end
 
             records.compact!
+            # The through scope eager loads the source records with the scope of
+            # the source association, which lacks our `readonly`.
+            records.each(&:readonly!) if scope.readonly_value && through_scope_filters_source?
             if source_order_applies?
               # A reused loaded target can hold records missing from the index,
               # such as new ones: keep them last, in their loaded order.
@@ -80,6 +83,12 @@ module ActiveRecord
             end
           end
 
+          def through_scope_filters_source?
+            !reflection.options[:disable_joins] &&
+              through_reflection.klass.table_name != klass.table_name &&
+              !reflection_scope.where_clause.empty?
+          end
+
         private
           def destination_fixed_values
             EMPTY_FIXED_VALUES
@@ -92,7 +101,7 @@ module ActiveRecord
 
           def source_preloaders
             @source_preloaders ||= ActiveRecord::Associations::Preloader.new(records: middle_records, associations: source_reflection.name, scope: scope, associate_by_default: false).loaders.tap do |loaders|
-              loaders.each(&:ignore_loaded_target!) if source_scope_filters_source?
+              loaders.each(&:ignore_loaded_target!) if source_scope_filters_source? || through_scope_skipped?
             end
           end
 
@@ -140,22 +149,26 @@ module ActiveRecord
             end
           end
 
-          def through_scope_filters_source?
-            !reflection.options[:disable_joins] &&
-              through_reflection.klass.table_name != klass.table_name &&
-              !reflection_scope.where_clause.empty?
-          end
-
           # When the through scope doesn't eager load the source records, already
           # loaded ones are reused only if the scope can't change which records
-          # come back or how they're built.
+          # come back or how they're built, and never by a nested through
+          # association whose loaded targets are ignored: the source records
+          # loaded on its middle records don't reflect the scope passed down to it.
           def source_scope_filters_source?
             !through_scope_filters_source? &&
-              !reflection_scope.values.except(*SOURCE_REUSING_SCOPE_VALUES).empty?
+              (!@reuse_loaded_target || !reflection_scope.values.except(*SOURCE_REUSING_SCOPE_VALUES).empty?)
+          end
+
+          # A nested through association filtered on its own through table loads
+          # its source records with its own query, without the through scope
+          # passed down to it, so what they have loaded isn't filtered by ours.
+          def through_scope_skipped?
+            through_scope_filters_source? &&
+              through_preloaders.any? { |loader| loader.is_a?(ThroughAssociation) && loader.through_scope_filters_source? }
           end
 
           # As in SQL, an explicit order on the through association beats the
-          # default order of the source.
+          # fallback order of the source.
           def source_order_applies?
             return @source_order_applies if defined?(@source_order_applies)
 
@@ -193,11 +206,9 @@ module ActiveRecord
                 scope.includes!(includes ? { source => includes } : source)
               end
 
-              if values[:references] && !values[:references].empty?
-                scope.references_values |= values[:references]
-              else
-                scope.references!((source_type_reflection || source_reflection).table_name)
-              end
+              # The scope's conditions and order can be on the source table
+              # without referencing it, so the source table is always joined.
+              scope.references!(*values[:references], (source_type_reflection || source_reflection).table_name)
 
               if preload = values[:preload]
                 scope.preload!(source_reflection.name => preload)
@@ -214,7 +225,7 @@ module ActiveRecord
               # Both are kept so that `effective_order_values` picks one as for the source.
               if scope.eager_loading?
                 scope.order_values = reflection_scope.order_values
-                scope.default_order_values = reflection_scope.default_order_values
+                scope.fallback_order_values = reflection_scope.fallback_order_values
               end
             end
 

@@ -979,6 +979,128 @@ module ActiveRecord
         assert_operator Post.count, :>, 0
       end
 
+      test "verify! does not drop a dirty transaction after remote disconnection" do
+        Post.transaction do
+          Post.create!(title: "lost", body: "connection")
+          remote_disconnect @connection
+
+          error = assert_raises(ActiveRecord::ConnectionFailed) { @connection.verify! }
+          assert_match(/Cannot reconnect inside a transaction that already sent queries/, error.message)
+          assert_predicate @connection, :transaction_open?
+          assert_not_predicate @connection, :verified?
+
+          assert_raises(ActiveRecord::ConnectionNotEstablished, ActiveRecord::ConnectionFailed) do
+            Post.create!(title: "lost", body: "connection")
+          end
+          raise ActiveRecord::Rollback
+        end
+
+        assert_equal 0, Post.where(title: "lost").count
+      end
+
+      test "reconnect! restoring transactions does not drop a dirty transaction after remote disconnection" do
+        Post.transaction do
+          Post.create!(title: "lost", body: "connection")
+          remote_disconnect @connection
+
+          assert_raises(ActiveRecord::ConnectionFailed) { @connection.reconnect!(restore_transactions: true) }
+          assert_predicate @connection, :transaction_open?
+
+          assert_raises(ActiveRecord::ConnectionNotEstablished, ActiveRecord::ConnectionFailed) do
+            Post.create!(title: "lost", body: "connection")
+          end
+          raise ActiveRecord::Rollback
+        end
+
+        assert_equal 0, Post.where(title: "lost").count
+      end
+
+      test "verify! in a nested transaction does not drop the dirty transactions after remote disconnection" do
+        assert_raises(ActiveRecord::ConnectionFailed) do
+          Post.transaction do
+            Post.create!(title: "lost", body: "outer")
+            Post.transaction(requires_new: true) do
+              Post.create!(title: "lost", body: "inner")
+              remote_disconnect @connection
+              @connection.verify!
+              Post.create!(title: "lost", body: "after verify")
+            end
+          end
+        end
+
+        assert_not_predicate @connection, :transaction_open?
+        assert_equal 0, Post.where(title: "lost").count
+      end
+
+      test "a pinned connection lost inside a dirty transaction does not autocommit later writes" do
+        pool = ActiveRecord::Base.connection_pool
+
+        # As transactional tests use it: the test's transaction sends a query,
+        # then the connection is lost and the next query fails.
+        pool.pin_connection!(true)
+        begin
+          connection = pool.lease_connection
+          connection.begin_transaction(joinable: false, _lazy: false)
+          Post.create!(title: "lost", body: "before")
+          remote_disconnect connection
+          assert_raises(ActiveRecord::ConnectionNotEstablished, ActiveRecord::ConnectionFailed) do
+            Post.create!(title: "lost", body: "failed")
+          end
+
+          # Another checkout gets the pinned connection, without a new connection
+          # that would let it write outside the test's transaction.
+          error = Thread.new do
+            pool.with_connection { Post.create!(title: "lost", body: "other checkout") }
+            nil
+          rescue => error
+            error
+          end.value
+          assert_kind_of ActiveRecord::ActiveRecordError, error
+
+          # Teardown finds the transaction still open and rolls it back.
+          assert_predicate connection, :transaction_open?
+          connection.rollback_transaction
+        ensure
+          connection.rollback_transaction if connection&.transaction_open?
+          pool.unpin_connection!
+        end
+
+        # The next test starts as usual.
+        pool.pin_connection!(true)
+        begin
+          connection = pool.lease_connection
+          connection.begin_transaction(joinable: false, _lazy: false)
+          assert_equal 1, connection.select_value("SELECT 1")
+          connection.rollback_transaction
+        ensure
+          pool.unpin_connection!
+        end
+
+        assert_equal 0, Post.where(title: "lost").count
+      end
+
+      test "verify! keeps a dirty transaction on a live connection" do
+        Post.transaction do
+          Post.create!(title: "kept", body: "connection")
+          @connection.verify!
+          assert_predicate @connection, :transaction_open?
+          raise ActiveRecord::Rollback
+        end
+
+        assert_equal 0, Post.where(title: "kept").count
+      end
+
+      test "reconnect! without restoring transactions clears a dirty transaction" do
+        @connection.begin_transaction
+        Post.create!(title: "cleared", body: "connection")
+        remote_disconnect @connection
+
+        @connection.reconnect!
+
+        assert_not_predicate @connection, :transaction_open?
+        assert_equal 0, Post.where(title: "cleared").count
+      end
+
       test "connection failures consume the reconnect allowance" do
         budget = ActiveRecord::ConnectionAdapters::RetryBudget.new(
           retries: 2, deadline: nil, reconnectable: true
@@ -1061,6 +1183,55 @@ module ActiveRecord
         end
       end
 
+      test "does not re-send a query whose reconnect ran past the retry deadline" do
+        connection = main_ractor_connection(@connection)
+        attempts = 0
+        connection.singleton_class.define_method(:reconnect) do
+          sleep(0.2)
+          super()
+        end
+
+        assert_raises(ActiveRecord::ConnectionFailed) do
+          connection.stub(:retry_deadline, 0.1) do
+            connection.send(:with_raw_connection, allow_retry: true) do
+              attempts += 1
+              raise ActiveRecord::ConnectionFailed.new("Something happened to the connection") if attempts == 1
+            end
+          end
+        end
+
+        assert_equal 1, attempts
+      ensure
+        connection.singleton_class.remove_method(:reconnect)
+      end
+
+      test "does not re-send an intent whose reconnect ran past the retry deadline" do
+        connection = main_ractor_connection(@connection)
+        attempts = 0
+        connection.singleton_class.define_method(:reconnect) do
+          sleep(0.2)
+          super()
+        end
+        connection.singleton_class.define_method(:perform_query) do |raw_connection, intent|
+          if intent.raw_sql == "SELECT 1 AS retried"
+            attempts += 1
+            raise ActiveRecord::ConnectionFailed.new("Something happened to the connection") if attempts == 1
+          end
+          super(raw_connection, intent)
+        end
+
+        assert_raises(ActiveRecord::ConnectionFailed) do
+          connection.stub(:retry_deadline, 0.1) do
+            connection.select_all("SELECT 1 AS retried", "SQL", allow_retry: true).to_a
+          end
+        end
+
+        assert_equal 1, attempts
+      ensure
+        connection.singleton_class.remove_method(:reconnect)
+        connection.singleton_class.remove_method(:perform_query)
+      end
+
       test "#execute is retryable" do
         initial_connection_id = connection_id_from_server(@connection)
 
@@ -1114,6 +1285,275 @@ module ActiveRecord
       ensure
         connection&.disconnect!
       end
+
+      # A pooler can accept login and then drop the first real query. configure_connection
+      # issues that query through with_raw_connection, which would otherwise reconnect and
+      # hand the nested reconnect! a fresh retry budget until the stack overflows.
+      test "reconnect! gives up when configure_connection loses the connection" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        retries = 2
+        attempts = 0
+
+        connection.stub(:connection_retries, retries) do
+          connection.stub(:backoff, ->(_) { }) do
+            connection.singleton_class.define_method(:configure_connection) do
+              attempts += 1
+              with_raw_connection(allow_retry: true, materialize_transactions: false) do
+                raise ActiveRecord::ConnectionFailed.new("connection dropped")
+              end
+            end
+
+            error = assert_raises(ActiveRecord::ConnectionFailed) do
+              connection.reconnect!
+            end
+            assert_equal "connection dropped", error.message
+          end
+        end
+
+        assert_equal retries + 1, attempts
+      ensure
+        connection&.disconnect!
+      end
+
+      test "reconnect! gives up when a configure_connection query loses the connection" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        retries = 2
+        attempts = 0
+
+        connection.stub(:connection_retries, retries) do
+          connection.stub(:backoff, ->(_) { }) do
+            connection.stub(:perform_query, ->(*) { raise ActiveRecord::ConnectionFailed.new("connection dropped") }) do
+              connection.singleton_class.define_method(:configure_connection) do
+                attempts += 1
+                query_command("SELECT 1", "SCHEMA", allow_retry: true, materialize_transactions: false)
+              end
+
+              error = assert_raises(ActiveRecord::ConnectionFailed) do
+                connection.reconnect!
+              end
+              assert_equal "connection dropped", error.message
+            end
+          end
+        end
+
+        assert_equal retries + 1, attempts
+      ensure
+        connection&.disconnect!
+      end
+
+      test "reconnect! restores a materialized transaction when its BEGIN loses the connection" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        connection.begin_transaction
+        connection.materialize_transactions
+        assert raw_transaction_open?(connection)
+
+        drop_begin_once(connection)
+        connection.stub(:backoff, ->(_) { }) do
+          connection.reconnect!(restore_transactions: true)
+        end
+
+        assert_predicate connection, :transaction_open?
+        assert_predicate connection.current_transaction, :materialized?
+        assert raw_transaction_open?(connection)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "rollback after a restored transaction lost its BEGIN does not commit" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        count = "SELECT COUNT(*) FROM posts"
+        before = connection.select_value(count)
+
+        connection.stub(:backoff, ->(_) { }) do
+          connection.transaction do
+            connection.materialize_transactions
+            drop_begin_once(connection)
+            connection.reconnect!(restore_transactions: true)
+            connection.insert("INSERT INTO posts (title, body) VALUES ('lost', 'begin')")
+            raise ActiveRecord::Rollback
+          end
+        end
+
+        assert_equal before, connection.select_value(count)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "reconnect! restores the transaction stack when configure_connection loses the connection" do
+        assert_reconnect_restores_transaction_stack { |connection| fail_configure_once(connection) }
+      end
+
+      test "reconnect! restores the transaction stack when a configure_connection query loses the connection" do
+        assert_reconnect_restores_transaction_stack { |connection| drop_configure_query_once(connection) }
+      end
+
+      test "reconnect! restores a materialized transaction from inside a nested transaction that restarts it" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        connection.begin_transaction
+        connection.begin_transaction
+        assert_kind_of ActiveRecord::ConnectionAdapters::RestartParentTransaction, connection.current_transaction
+        connection.materialize_transactions
+
+        connection.reconnect!(restore_transactions: true)
+
+        assert_equal 2, connection.open_transactions
+        assert_predicate connection.current_transaction, :materialized?
+        assert raw_transaction_open?(connection)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "rollback after a reconnect inside a nested transaction that restarts its parent does not commit" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        count = "SELECT COUNT(*) FROM posts"
+        before = connection.select_value(count)
+
+        connection.transaction do
+          connection.transaction(requires_new: true) do
+            assert_kind_of ActiveRecord::ConnectionAdapters::RestartParentTransaction, connection.current_transaction
+            connection.materialize_transactions
+            connection.reconnect!(restore_transactions: true)
+          end
+          connection.insert("INSERT INTO posts (title, body) VALUES ('nested', 'reconnect')")
+          raise ActiveRecord::Rollback
+        end
+
+        assert_equal before, connection.select_value(count)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "reconnect! restores a savepoint when its SAVEPOINT loses the connection" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        connection.begin_transaction(joinable: false)
+        connection.begin_transaction
+        assert_kind_of ActiveRecord::ConnectionAdapters::SavepointTransaction, connection.current_transaction
+        connection.materialize_transactions
+
+        drop_savepoint_once(connection)
+        connection.stub(:backoff, ->(_) { }) do
+          connection.reconnect!(restore_transactions: true)
+        end
+
+        assert_equal 2, connection.open_transactions
+        assert_predicate connection.current_transaction, :materialized?
+        assert raw_transaction_open?(connection)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "rollback after a restored savepoint lost its SAVEPOINT does not commit" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        count = "SELECT COUNT(*) FROM posts"
+        before = connection.select_value(count)
+
+        connection.stub(:backoff, ->(_) { }) do
+          connection.transaction(joinable: false) do
+            connection.transaction(requires_new: true) do
+              connection.transaction(requires_new: true) do
+                assert_kind_of ActiveRecord::ConnectionAdapters::RestartParentTransaction, connection.current_transaction
+                connection.select_value("SELECT 1")
+                raise ActiveRecord::Rollback
+              end
+              drop_savepoint_once(connection)
+              connection.reconnect!(restore_transactions: true)
+              connection.insert("INSERT INTO posts (title, body) VALUES ('lost', 'savepoint')")
+            end
+            raise ActiveRecord::Rollback
+          end
+        end
+
+        assert_equal before, connection.select_value(count)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "a retryable query that loses the connection after a named savepoint raises and does not commit" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        count = "SELECT COUNT(*) FROM posts"
+        before = connection.select_value(count)
+
+        connection.stub(:backoff, ->(_) { }) do
+          assert_raises(ActiveRecord::ConnectionFailed) do
+            connection.transaction do
+              connection.create_savepoint("first")
+              drop_query_once(connection, "SELECT 1 AS lost")
+              connection.select_all("SELECT 1 AS lost", allow_retry: true)
+              connection.insert("INSERT INTO posts (title, body) VALUES ('lost', 'named savepoint')")
+            end
+          end
+        end
+
+        assert_equal before, connection.select_value(count)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "reconnect! restores a savepoint once after a nested transaction rolled back before any query" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        connection.begin_transaction(joinable: false)
+        connection.begin_transaction(joinable: false)
+        connection.materialize_transactions
+        connection.transaction(requires_new: true) { raise ActiveRecord::Rollback }
+
+        savepoints = capture_savepoints(connection) do
+          connection.reconnect!(restore_transactions: true)
+        end
+
+        assert_equal ["SAVEPOINT active_record_1"], savepoints
+        assert_equal 2, connection.open_transactions
+        assert_predicate connection.current_transaction, :materialized?
+        assert raw_transaction_open?(connection)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "reconnect! leaves a transaction without a query for the next query to materialize" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        connection.begin_transaction(joinable: false)
+        connection.begin_transaction(joinable: false)
+        connection.materialize_transactions
+        connection.begin_transaction(joinable: false)
+
+        savepoints = capture_savepoints(connection) do
+          connection.reconnect!(restore_transactions: true)
+        end
+        assert_equal ["SAVEPOINT active_record_1"], savepoints
+        assert_not_predicate connection.current_transaction, :materialized?
+
+        savepoints = capture_savepoints(connection) do
+          connection.materialize_transactions
+        end
+        assert_equal ["SAVEPOINT active_record_2"], savepoints
+        assert_equal 3, connection.open_transactions
+        assert raw_transaction_open?(connection)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "the first query of nested transactions on a new connection sends each savepoint once" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        connection.begin_transaction(joinable: false)
+        connection.begin_transaction(joinable: false)
+
+        savepoints = capture_savepoints(connection) do
+          connection.execute("SELECT 1")
+        end
+
+        assert_equal ["SAVEPOINT active_record_1"], savepoints
+        assert_equal 2, connection.open_transactions
+        assert raw_transaction_open?(connection)
+      ensure
+        connection&.disconnect!
+      end
+
+      test "rollback after configure_connection lost the connection does not commit" do
+        assert_rollback_after_reconnect_does_not_commit { |connection| fail_configure_once(connection) }
+      end
+
+      test "rollback after a configure_connection query lost the connection does not commit" do
+        assert_rollback_after_reconnect_does_not_commit { |connection| drop_configure_query_once(connection) }
+      end
     end
 
     unless in_memory_db?
@@ -1137,6 +1577,107 @@ module ActiveRecord
         assert_not_empty notifications
       end
     end
+
+    private
+      def capture_savepoints(connection)
+        savepoints = []
+        subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+          savepoints << payload[:sql] if payload[:connection].equal?(connection) && payload[:sql].start_with?("SAVEPOINT")
+        end
+        yield
+        savepoints
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
+      end
+
+      def assert_reconnect_restores_transaction_stack
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        connection.begin_transaction
+        connection.materialize_transactions
+
+        yield connection
+        connection.stub(:backoff, ->(_) { }) do
+          connection.reconnect!(restore_transactions: true)
+        end
+
+        assert_predicate connection, :transaction_open?
+        assert_predicate connection.current_transaction, :materialized?
+        assert raw_transaction_open?(connection)
+      ensure
+        connection&.disconnect!
+      end
+
+      def assert_rollback_after_reconnect_does_not_commit
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        count = "SELECT COUNT(*) FROM posts"
+        before = connection.select_value(count)
+
+        connection.stub(:backoff, ->(_) { }) do
+          connection.transaction do
+            connection.materialize_transactions
+            yield connection
+            connection.reconnect!(restore_transactions: true)
+            connection.insert("INSERT INTO posts (title, body) VALUES ('lost', 'configure')")
+            raise ActiveRecord::Rollback
+          end
+        end
+
+        assert_equal before, connection.select_value(count)
+      ensure
+        connection&.disconnect!
+      end
+
+      def fail_configure_once(connection)
+        failed = false
+        connection.singleton_class.define_method(:configure_connection) do
+          unless failed
+            failed = true
+            raise ActiveRecord::ConnectionFailed.new("connection dropped")
+          end
+          super()
+        end
+      end
+
+      def drop_configure_query_once(connection)
+        dropped = false
+        connection.singleton_class.define_method(:configure_connection) do
+          with_raw_connection(allow_retry: true, materialize_transactions: false) do
+            unless dropped
+              dropped = true
+              raise ActiveRecord::ConnectionFailed.new("connection dropped")
+            end
+          end
+          super()
+        end
+      end
+
+      def drop_savepoint_once(connection)
+        drop_query_once(connection, "SAVEPOINT")
+      end
+
+      def drop_query_once(connection, sql)
+        dropped = false
+        connection.singleton_class.define_method(:perform_query) do |raw_connection, intent|
+          if !dropped && intent.processed_sql.start_with?(sql)
+            dropped = true
+            raise ActiveRecord::ConnectionFailed.new("connection dropped")
+          end
+          super(raw_connection, intent)
+        end
+      end
+
+      def drop_begin_once(connection)
+        dropped = false
+        connection.singleton_class.define_method(:begin_db_transaction) do
+          with_raw_connection(allow_retry: true, materialize_transactions: false) do
+            unless dropped
+              dropped = true
+              raise ActiveRecord::ConnectionFailed.new("connection dropped")
+            end
+          end
+          super()
+        end
+      end
   end
 
   class AdapterThreadSafetyTest < ActiveRecord::TestCase

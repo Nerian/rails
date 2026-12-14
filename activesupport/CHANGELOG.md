@@ -1,3 +1,142 @@
+*   Fix `ActiveSupport::CurrentAttributes` subclasses missing attribute defaults added to their parent class later.
+
+    *Carlos Daniel Pohlod*
+
+*   Fix parallel tests hanging forever when a worker stops early.
+
+    A worker that left its loop with an exception other than `Interrupt`
+    (a `parallelize_setup` hook raising `LoadError` or calling `exit`, a
+    test calling `exit` or receiving `SIGTERM`, or a reporter that raises)
+    unregistered itself as if it had finished, so the server waited forever
+    for the tests left in its queue. The worker now reports why it stopped,
+    which fails the run, and the server handles it as a worker that died.
+
+    *Rafael Mendonça França*
+
+*   Add `ActiveSupport::Duration#in_quarters`
+
+    ```ruby
+    3.months.in_quarters # => 1.0
+    1.year.in_quarters # => 4.0
+    ```
+
+    *Sean Doyle*
+
+*   Fix parallel tests hanging forever when a worker dies right after it is forked.
+
+    The server only knew a worker once the worker had registered itself, so
+    when one was killed before that, the server waited forever for the tests
+    in its queue. A worker that registered late could also run a test after
+    the server had given up on it, and the test had no result if the worker
+    died in it. The parent now registers each worker when it forks it, so a
+    worker that dies early fails the run instead of hanging it, and the test
+    of a late worker is reported as not reported. As when a worker dies with
+    tests left in its queue, those tests get no result without work stealing.
+
+    *Rafael Mendonça França*
+
+*   Fix parallel tests passing when a worker exits with a non-zero status.
+
+    A worker whose `parallelize_teardown` raised an exception that is not a
+    `StandardError` (a failed assertion, `NotImplementedError`), called
+    `exit!`, or was killed after recording its last result, exited without
+    reporting a failure, and the run passed. The parent now keeps each
+    worker's exit status when it reaps it, and records a non-zero one as a
+    failed `parallelize_teardown` result, so the run fails.
+
+    *Rafael Mendonça França*
+
+*   Fix parallel tests hanging forever when a worker dies with tests left in its queue.
+
+    When a worker process was killed (a segfault or the OOM killer) while tests
+    were still assigned to it, the server waited forever for its queue to
+    drain. It now reaps dead workers while it waits, and reports the test the
+    worker was running as not reported.
+
+    *Rafael Mendonça França*
+
+*   Fix a worker whose `parallelize_teardown` raises not failing the test run.
+
+    When a cleanup hook raised in a worker, the worker died before calling
+    `stop_worker`, so the server reaped it silently and Minitest reported
+    success. The worker now reports the error to the server (and always calls
+    `stop_worker`), and the server records it as a failed result during
+    shutdown, so the run fails and the summary counts the error.
+
+    *Azmi Muwahid*
+
+*   Add `assert_true` and `assert_false` to `ActiveSupport::Testing::Assertions`.
+
+    These assertions require the exact boolean values `true` and `false`,
+    respectively, rather than checking truthiness or falsiness.
+
+    *Xavier Noria*
+
+*   Add group and step filtering to `ActiveSupport::ContinuousIntegration`.
+
+    Use `bin/ci --group Checks` (`-g`) to run a named group or
+    `bin/ci --step "Style: Ruby"` (`-s`) to run a named step. Names match
+    exactly and case-insensitively. Either option can be repeated, and
+    `--group` scopes `--step` when both are given. Use `bin/ci --help` (`-h`)
+    to see all options.
+
+    *Thibaud Guillaume-Gentil*
+
+*   `Symbol#to_s` now returns `Symbol#name`, the symbol's interned frozen String,
+    on Rubies before 4.1, which made that change in Ruby itself
+    ([Feature #22137](https://bugs.ruby-lang.org/issues/22137)). Mutating the
+    returned String raises `FrozenError`; Ruby 3.4 and 4.0 already warned about it.
+
+    *Akira Matsuda*
+
+*   Fix `Time#change` in the hour repeated when clocks are set back, for times
+    with a zone object.
+
+    With a `TZInfo::Timezone` zone and TZInfo's default ambiguity settings, or
+    with an `ActiveSupport::TimeZone` when both occurrences have the same DST
+    flag, it raised `TZInfo::AmbiguousTime`, also from Active Model's datetime
+    cast when precision truncation is needed. Where the zone picks the other
+    occurrence of the hour, as `ActiveSupport::TimeZone` does for Europe/Dublin,
+    whose winter time counts as DST, it moved the time by an hour. It now keeps
+    the time's UTC offset when the new local time can have it. When neither
+    occurrence has the original offset, the zone picks as before.
+
+    *Thomas Klemm*
+
+*   Honor `Time::DATE_FORMATS` and `Date::DATE_FORMATS` overrides of built-in formats.
+
+    `to_fs(:short)` kept the frozen built-in format whenever that key existed,
+    so assigning `DATE_FORMATS[:short]` had no effect. An override now applies.
+    `ActiveSupport::TimeFormats.register` and `ActiveSupport::DateFormats.register`
+    still replace a built-in format.
+
+    *Aditya*
+
+*   Return a plain `String` when `String#truncate_bytes` cuts an `html_safe` string.
+
+    Truncating a `SafeBuffer` escaped its markup and could return more bytes than
+    requested. The cut result is now a plain, unescaped `String`, like `String#truncate`.
+
+    ```ruby
+    "<b>hello world</b>".html_safe.truncate_bytes(10)
+    # Before: "&lt;b&gt;…" (12 bytes, html_safe)
+    # After: "<b>hell…"
+    ```
+
+    *Carlos Daniel Pohlod*
+
+*   Raise `ActiveSupport::EncryptedFile::InvalidKeyLengthError` when reading
+    with a key of the wrong length, not only when writing.
+
+    A key that lost its last character could still decrypt the file if that
+    character was a `0`, so `EncryptedFile#read` and `EncryptedConfiguration`
+    accepted it while `#write` raised. Reading now raises
+    `InvalidKeyLengthError` for all keys of the wrong length, including keys
+    that are two or more characters short, which used to raise OpenSSL's
+    `ArgumentError`. With comma-separated keys, each key is checked.
+
+    *Dennis Paagman*
+
 *   Don't show the encryption key in `ActiveSupport::EncryptedFile#inspect`.
 
     Previously the key, read from the key file or environment variable, was
@@ -196,16 +335,22 @@
 
     *Mueez Afzal*
 
-*   Return a UTC time from `Time.rfc3339` for strings with the "Z" UTC designator.
+*   Return a UTC time from `Time.rfc3339` for strings with the "Z" UTC designator
+    or the "-00:00" offset.
 
     ```ruby
     Time.rfc3339("2026-08-07T10:00:00Z")
     # Before: 2026-08-07 10:00:00 +0000 (utc? => false)
     # After:  2026-08-07 10:00:00 UTC   (utc? => true)
+
+    Time.rfc3339("2026-08-07T10:00:00-00:00")
+    # Before: 2026-08-07 10:00:00 +0000 (utc? => false)
+    # After:  2026-08-07 10:00:00 UTC   (utc? => true)
     ```
 
     This matches Ruby's `Time.rfc3339`, which is expected to be included in
-    Ruby 4.1.
+    Ruby 4.1. "+00:00" still returns a time with a fixed offset, as it does in
+    Ruby.
     The resulting time value is unchanged, but serialized forms such as
     `as_json` now end in "Z" instead of "+00:00". Call `getlocal("+00:00")`
     to keep the previous representation:

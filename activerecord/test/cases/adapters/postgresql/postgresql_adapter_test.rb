@@ -4,7 +4,6 @@ require "cases/helper"
 require "support/ddl_helper"
 require "support/connection_helper"
 
-require "active_support/core_ext/object/with"
 require "active_support/error_reporter/test_helper"
 require "json"
 
@@ -864,7 +863,7 @@ module ActiveRecord
           @connection.add_index "ex", expr, name: "expression"
           index = @connection.indexes("ex").find { |idx| idx.name == "expression" }
           assert_equal expr, index.columns
-          assert_equal true, @connection.index_exists?("ex", expr, name: "expression")
+          assert_true @connection.index_exists?("ex", expr, name: "expression")
         end
       end
 
@@ -903,7 +902,7 @@ module ActiveRecord
           SQL
 
           index = @connection.indexes(:ex).first
-          assert_equal true, index.unique
+          assert_true index.unique
           assert_match("number", index.where)
         end
       end
@@ -1139,6 +1138,22 @@ module ActiveRecord
         reset_pool
       end
 
+      def test_lookup_cast_type_loads_a_type_not_in_the_type_map
+        @connection.create_enum "feeling", ["good", "bad"]
+
+        cast_type = @connection.lookup_cast_type("feeling[]")
+
+        assert_instance_of PostgreSQLAdapter::OID::Array, cast_type
+        assert_instance_of PostgreSQLAdapter::OID::Enum, cast_type.subtype
+      ensure
+        @connection.drop_enum "feeling", if_exists: true
+        reset_pool
+      end
+
+      def test_lookup_cast_type_ignores_the_modifiers_of_a_built_in_type
+        assert_equal @connection.lookup_cast_type("numeric"), @connection.lookup_cast_type("numeric(5,2)")
+      end
+
       def test_only_reload_type_map_once_for_every_unrecognized_type
         reset_pool
         connection = ActiveRecord::Base.lease_connection
@@ -1352,15 +1367,31 @@ module ActiveRecord
         @connection.execute("CREATE SCHEMA customschema")
         @connection.execute("CREATE EXTENSION hstore SCHEMA customschema")
         assert_includes @connection.extensions, "customschema.hstore"
+        assert_includes @connection.extensions_with_schemas, ["hstore", "customschema"]
       ensure
         @connection.execute("DROP SCHEMA IF EXISTS customschema CASCADE")
         @connection.execute("DROP EXTENSION IF EXISTS hstore")
+      end
+
+      def test_extensions_returns_names_only_with_unqualified_extension_names
+        @connection.disable_extension("hstore")
+        @connection.create_schema("customschema")
+        @connection.enable_extension("hstore", schema: "customschema")
+
+        extensions = PostgreSQLAdapter.with(unqualified_extension_names: true) { @connection.extensions }
+
+        assert_includes extensions, "hstore"
+        assert_not_includes extensions, "customschema.hstore"
+      ensure
+        @connection.disable_extension("hstore")
+        @connection.drop_schema("customschema", if_exists: true)
       end
 
       def test_extensions_omits_schema_fixed_by_the_control_file
         # plpgsql is installed in every database and its control file fixes the schema to pg_catalog
         assert_includes @connection.extensions, "plpgsql"
         assert_not_includes @connection.extensions, "pg_catalog.plpgsql"
+        assert_includes @connection.extensions_with_schemas, ["plpgsql", nil]
       end
 
       def test_extensions_includes_non_current_schema_name
@@ -1683,6 +1714,91 @@ module ActiveRecord
         assert_not result.instance_variable_defined?(:@ar_pg_bytea_decoded)
       end
 
+      def test_enable_extension_with_schema
+        @connection.execute("CREATE SCHEMA custom_schema")
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+
+        assert_not_deprecated(ActiveRecord.deprecator) do
+          @connection.enable_extension "hstore", schema: "custom_schema"
+        end
+
+        result = @connection.select_values("SELECT extname FROM pg_extension WHERE extnamespace = (SELECT oid FROM pg_namespace WHERE nspname = 'custom_schema')")
+        assert_equal ["hstore"], result
+        assert_includes @connection.extensions, "custom_schema.hstore"
+      ensure
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.execute("DROP SCHEMA IF EXISTS custom_schema CASCADE")
+      end
+
+      def test_enable_extension_with_schema_qualified_name_is_deprecated
+        @connection.execute("CREATE SCHEMA custom_schema")
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+
+        assert_deprecated(/`enable_extension`.*`"hstore", schema: "custom_schema"`/, ActiveRecord.deprecator) do
+          @connection.enable_extension "custom_schema.hstore"
+        end
+
+        result = @connection.select_values("SELECT extname FROM pg_extension WHERE extnamespace = (SELECT oid FROM pg_namespace WHERE nspname = 'custom_schema')")
+        assert_equal ["hstore"], result
+      ensure
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.execute("DROP SCHEMA IF EXISTS custom_schema CASCADE")
+      end
+
+      def test_enable_extension_with_schema_quotes_the_schema
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.create_schema("OtherSchema")
+
+        @connection.enable_extension "hstore", schema: "OtherSchema"
+
+        assert_includes @connection.extensions_with_schemas, ["hstore", "OtherSchema"]
+      ensure
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.drop_schema("OtherSchema", if_exists: true)
+      end
+
+      def test_enable_extension_with_schema_qualified_name_and_schema_prefers_schema
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.execute("CREATE SCHEMA custom_schema")
+
+        assert_deprecated(/`"hstore", schema: "custom_schema"`/, ActiveRecord.deprecator) do
+          @connection.enable_extension "other_schema.hstore", schema: "custom_schema"
+        end
+
+        assert_includes @connection.extensions_with_schemas, ["hstore", "custom_schema"]
+      ensure
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.execute("DROP SCHEMA IF EXISTS custom_schema CASCADE")
+      end
+
+      def test_enable_extension_with_quoted_schema_qualified_name_suggests_the_unquoted_schema
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.create_schema('a"b')
+
+        assert_deprecated(/`"hstore", schema: "a\\"b"`/, ActiveRecord.deprecator) do
+          @connection.enable_extension '"a""b".hstore'
+        end
+
+        assert_includes @connection.extensions_with_schemas, ["hstore", 'a"b']
+      ensure
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.drop_schema('a"b', if_exists: true)
+      end
+
+      def test_enable_extension_with_unquoted_schema_qualified_name_suggests_the_folded_schema
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.create_schema("Éxt")
+
+        assert_deprecated(/`"hstore", schema: "Éxt"`/, ActiveRecord.deprecator) do
+          @connection.enable_extension "ÉXT.hstore"
+        end
+
+        assert_includes @connection.extensions_with_schemas, ["hstore", "Éxt"]
+      ensure
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.drop_schema("Éxt", if_exists: true)
+      end
+
       def test_disable_extension_with_schema
         @connection.execute("CREATE SCHEMA custom_schema")
         @connection.execute("DROP EXTENSION IF EXISTS hstore")
@@ -1690,7 +1806,24 @@ module ActiveRecord
         result = @connection.select_values("SELECT extname FROM pg_extension WHERE extnamespace = (SELECT oid FROM pg_namespace WHERE nspname = 'custom_schema')")
         assert_equal ["hstore"], result
 
-        @connection.disable_extension "custom_schema.hstore"
+        assert_not_deprecated(ActiveRecord.deprecator) do
+          @connection.disable_extension "hstore", schema: "custom_schema"
+        end
+        result = @connection.select_values("SELECT extname FROM pg_extension WHERE extnamespace = (SELECT oid FROM pg_namespace WHERE nspname = 'custom_schema')")
+        assert_equal [], result
+      ensure
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.execute("DROP SCHEMA IF EXISTS custom_schema CASCADE")
+      end
+
+      def test_disable_extension_with_schema_qualified_name_is_deprecated
+        @connection.execute("CREATE SCHEMA custom_schema")
+        @connection.execute("DROP EXTENSION IF EXISTS hstore")
+        @connection.execute("CREATE EXTENSION hstore SCHEMA custom_schema")
+
+        assert_deprecated(/`disable_extension`.*`"hstore", schema: "custom_schema"`/, ActiveRecord.deprecator) do
+          @connection.disable_extension "custom_schema.hstore"
+        end
         result = @connection.select_values("SELECT extname FROM pg_extension WHERE extnamespace = (SELECT oid FROM pg_namespace WHERE nspname = 'custom_schema')")
         assert_equal [], result
       ensure

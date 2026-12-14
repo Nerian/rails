@@ -38,8 +38,7 @@ module ActiveSupport
   # ```
   #
   class OrderedOptions < Hash
-    alias_method :_get, :[] # preserve the original #[] method
-    protected :_get # make it protected
+    alias_method :_get, :[] # :nodoc:
 
     def []=(key, value)
       super(key.to_sym, value)
@@ -70,6 +69,7 @@ module ActiveSupport
       true
     end
 
+    #: () -> bool
     def extractable_options?
       true
     end
@@ -155,6 +155,7 @@ module ActiveSupport
       @parent.keys | super
     end
 
+    #: (_ToSym) -> bool
     def overridden?(key)
       !!(@parent && @parent.key?(key) && own_key?(key.to_sym))
     end
@@ -168,6 +169,8 @@ module ActiveSupport
     end
 
     def each(&block)
+      return enum_for(:each) { keys.size } unless block
+
       to_h.each(&block)
       self
     end

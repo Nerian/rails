@@ -208,7 +208,7 @@ class CurrentAttributesTest < ActiveSupport::TestCase
   end
 
   test "respond_to? for methods that have not been called" do
-    assert_equal true, Current.respond_to?("respond_to_test")
+    assert_true Current.respond_to?("respond_to_test")
   end
 
   test "CurrentAttributes defaults do not leak between classes" do
@@ -278,6 +278,71 @@ class CurrentAttributesTest < ActiveSupport::TestCase
     assert_nil child.counter_integer
     assert_not_includes child.attributes, :counter_integer
     assert_equal 0, Current.counter_integer
+  end
+
+  test "CurrentAttributes defaults added to a parent reach subclasses that declared their own first" do
+    parent = Class.new(ActiveSupport::CurrentAttributes) do
+      def self.name
+        "ParentCurrent"
+      end
+    end
+    child = Class.new(parent) do
+      def self.name
+        "ChildCurrent"
+      end
+
+      attribute :account, default: "basecamp"
+    end
+    parent.attribute :locale, default: "en"
+
+    assert_equal "en", child.locale
+    assert_equal({ account: "basecamp", locale: "en" }, child.attributes)
+  end
+
+  test "CurrentAttributes defaults added to a parent keep the ones a subclass redeclared" do
+    parent = Class.new(ActiveSupport::CurrentAttributes) do
+      def self.name
+        "ParentCurrent"
+      end
+    end
+    child = Class.new(parent) do
+      def self.name
+        "ChildCurrent"
+      end
+
+      attribute :account, default: "basecamp"
+      attribute :locale
+    end
+    parent.attribute :account, :locale, default: "en"
+
+    assert_equal "basecamp", child.account
+    assert_nil child.locale
+    assert_equal "en", parent.locale
+  end
+
+  test "CurrentAttributes defaults added to a parent keep the ones an intermediate class redeclared" do
+    parent = Class.new(ActiveSupport::CurrentAttributes) do
+      def self.name
+        "ParentCurrent"
+      end
+    end
+    child = Class.new(parent) do
+      def self.name
+        "ChildCurrent"
+      end
+
+      attribute :locale, default: "pt"
+    end
+    grandchild = Class.new(child) do
+      def self.name
+        "GrandchildCurrent"
+      end
+
+      attribute :account, default: "basecamp"
+    end
+    parent.attribute :locale, :time_zone, default: "en"
+
+    assert_equal({ locale: "pt", time_zone: "en", account: "basecamp" }, grandchild.attributes)
   end
 
   test "CurrentAttributes defaults work with attribute names given as strings" do

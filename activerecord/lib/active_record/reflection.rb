@@ -23,37 +23,27 @@ module ActiveRecord
       end
 
       def add_reflection(ar, name, reflection)
-        ar.clear_reflections_cache
         name = name.to_sym
-        ar._reflections = ar._reflections.except(name).merge!(name => reflection).freeze
 
-        # Subclasses that defined an association of their own hold a copy of
-        # the reflections, and every subclass may have cached them, so pass
-        # the new one down unless a subclass defines that name itself.
-        ar.descendants.each do |subclass|
-          subclass.clear_reflections_cache
-          next if subclass._reflections.equal?(subclass.superclass._reflections)
+        ar.clear_reflections_cache
+        ar.descendants.each(&:clear_reflections_cache)
 
-          existing = subclass._reflections[name]
-          next if existing && existing.active_record < ar
+        ActiveSupport::ClassAttribute.update(ar, :_reflections) do |reflections|
+          existing = reflections[name]
+          next reflections if existing && existing.active_record < ar
 
-          subclass._reflections = subclass._reflections.except(name).merge!(name => reflection).freeze
+          reflections.except(name).merge!(name => reflection).freeze
         end
       end
 
       def add_aggregate_reflection(ar, name, reflection)
         name = name.to_sym
-        ar.aggregate_reflections = ar.aggregate_reflections.merge(name => reflection).freeze
 
-        # Like associations, pass the new aggregation down to subclasses that
-        # hold their own copy, unless a subclass defines that name itself.
-        ar.descendants.each do |subclass|
-          next if subclass.aggregate_reflections.equal?(subclass.superclass.aggregate_reflections)
+        ActiveSupport::ClassAttribute.update(ar, :aggregate_reflections) do |reflections|
+          existing = reflections[name]
+          next reflections if existing && existing.active_record < ar
 
-          existing = subclass.aggregate_reflections[name]
-          next if existing && existing.active_record < ar
-
-          subclass.aggregate_reflections = subclass.aggregate_reflections.merge(name => reflection).freeze
+          reflections.merge(name => reflection).freeze
         end
       end
 
@@ -229,10 +219,22 @@ module ActiveRecord
         klass_scope       = klass_join_scope(table, predicate_builder)
 
         route = association_route_for_join(foreign_klass)
+        where_clause = klass_scope.where_clause
         route.destination_fixed_values.each do |column, value|
           klass_scope._where!(column => value)
         end
-        scope_chain_items.inject(klass_scope, &:merge!)
+        unless scope_chain_items.empty?
+          fixed_clause = klass_scope.where_clause - where_clause
+          scope_chain_items.inject(klass_scope, &:merge!)
+          keep_owner_conditions(klass_scope, Relation::WhereClause.empty, fixed_clause)
+        end
+
+        # Add the STI type condition after merging the association scope, so
+        # that it is not removed by a condition on the inheritance column in
+        # the scope, the same as loading the association.
+        if klass.finder_needs_type_condition?
+          klass_scope._where!(klass.send(:type_condition, table))
+        end
 
         route.each_match do |origin_column, destination_column|
           destination_attribute = predicate_builder.predicate_attribute(table[destination_column])
@@ -241,18 +243,49 @@ module ActiveRecord
           klass_scope._where!(destination_attribute.eq(origin_attribute))
         end
 
-        if klass.finder_needs_type_condition?
-          klass_scope._where!(klass.send(:type_condition, table))
-        end
-
         klass_scope
       end
 
-      def association_scope_cache(klass, routes, &block)
-        key = [self, *routes]
-        klass.with_connection do |connection|
-          klass.cached_find_by_statement(connection, key, &block)
+      # Re-applies the conditions tying the records to the owner (the key and
+      # the polymorphic type) that the association scope removed or replaced,
+      # or warns that it does when +association_scope_keeps_owner_conditions+
+      # is disabled.
+      def keep_owner_conditions(scope, key_clause, type_clause = Relation::WhereClause.empty) # :nodoc:
+        removed_key = key_clause - scope.where_clause
+        removed_type = type_clause - scope.where_clause
+        return if removed_key.empty? && removed_type.empty?
+
+        if ActiveRecord.association_scope_keeps_owner_conditions
+          scope.where_clause += removed_key + removed_type
+          return
         end
+
+        columns = (removed_key + removed_type).extract_attributes.map do |attr|
+          "`#{attr.relation.table_alias || attr.relation.name}.#{attr.name}`"
+        end.uniq
+
+        hints = []
+        unless removed_key.empty?
+          hints << "To load records of other owners, use a scope or a method instead of the association."
+        end
+        unless removed_type.empty?
+          hints << "To store a different polymorphic type for the owner, override `polymorphic_name` on the owner class. " \
+            "To query records of another type, use `foreign_key:` and `where` instead of `as:`."
+        end
+
+        ActiveRecord.deprecator.warn(<<~MSG.squish)
+          An association scope removes or replaces the conditions tying the records
+          to the owner on #{columns.join(", ")} of the `#{active_record.name}##{name}` association.
+          This behavior is deprecated and in Rails 9.0 these conditions will always be applied.
+          To opt in to the new behavior now, set
+          `config.active_record.association_scope_keeps_owner_conditions = true`.
+          #{hints.join(" ")}
+        MSG
+      end
+
+      def association_scope_cache(klass, routes, connection, &block)
+        key = [self, *routes]
+        klass.cached_find_by_statement(connection, key, &block)
       end
 
       def association_route_for_join(origin_class, destination_class: klass)
@@ -267,9 +300,11 @@ module ActiveRecord
         end
       end
 
+      # The klass's default scopes, built on `table` (which may be an alias).
+      # The STI type condition isn't included, since a scope merged over this
+      # one would remove it. Callers add it after merging the association scope.
       def klass_join_scope(table, predicate_builder = nil) # :nodoc:
-        relation = build_scope(table, predicate_builder)
-        klass.scope_for_association(relation)
+        klass.scope_for_association(build_scope(table, predicate_builder))
       end
 
       def constraints
@@ -1559,7 +1594,7 @@ module ActiveRecord
     end
 
     class RuntimeReflection < AbstractReflection # :nodoc:
-      delegate :scope, :type, :constraints, to: :@reflection
+      delegate :scope, :type, :constraints, :name, :active_record, to: :@reflection
 
       def initialize(reflection, association, route)
         super()

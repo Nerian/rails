@@ -151,7 +151,7 @@ module ActiveRecord
 
     def test_reconnection_after_actual_disconnection_with_verify
       assert_predicate @connection, :active?
-      cause_server_side_disconnect
+      remote_disconnect @connection
       @connection.verify!
       assert_predicate @connection, :active?
     ensure
@@ -227,7 +227,7 @@ module ActiveRecord
       fake_lock_id = 2940075057017742022
       with_warning_suppression do
         released_non_existent_lock = @connection.release_advisory_lock(fake_lock_id)
-        assert_equal false, released_non_existent_lock,
+        assert_false released_non_existent_lock,
           "expected release_advisory_lock to return false when there was no lock to release"
       end
     end
@@ -239,14 +239,6 @@ module ActiveRecord
     end
 
     private
-      def cause_server_side_disconnect
-        unless @connection.instance_variable_get(:@raw_connection).transaction_status == ::PG::PQTRANS_INTRANS
-          @connection.execute("begin")
-        end
-        @connection.execute("set idle_in_transaction_session_timeout = '10ms'")
-        sleep 0.05
-      end
-
       def with_warning_suppression
         log_level = @connection.client_min_messages
         @connection.client_min_messages = "error"

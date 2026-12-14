@@ -190,6 +190,18 @@ class ActiveStorage::BlobTest < ActiveSupport::TestCase
     assert_equal "123123123", blob.download
   end
 
+  test "compose does not permit a conflicting blob key to overwrite an existing object" do
+    data = "First file"
+    blob = create_blob data: data
+    blobs = 3.times.map { create_blob(data: "123", filename: "numbers.txt", content_type: "text/plain", identify: false) }
+
+    assert_raises ActiveRecord::RecordNotUnique do
+      ActiveStorage::Blob.compose(blobs, key: blob.key, filename: "all_numbers.txt")
+    end
+
+    assert_equal data, blob.download
+  end
+
   test "image?" do
     blob = create_file_blob filename: "racecar.jpg"
     assert_predicate blob, :image?
@@ -221,6 +233,12 @@ class ActiveStorage::BlobTest < ActiveSupport::TestCase
     assert_not_predicate blob, :video?
     assert_not_predicate blob, :audio?
     assert_not_predicate blob, :text?
+  end
+
+  test "pdf?" do
+    blob = create_file_blob(filename: "report.pdf", content_type: "application/pdf")
+    assert_predicate blob, :pdf?
+    assert_not_predicate blob, :audio?
   end
 
   test "download yields chunks" do
@@ -333,6 +351,69 @@ class ActiveStorage::BlobTest < ActiveSupport::TestCase
 
       blob.open { |file| assert_equal io.path, file.path }
     end
+  end
+
+  test "open without a block returns a separate tempfile for local uploads" do
+    blob = create_blob(data: "local bytes")
+    Tempfile.create([ "upload", ".txt" ], binmode: true) do |source|
+      source.write("local bytes")
+      Dir.mktmpdir do |dir|
+        [source, StringIO.new("local bytes")].each do |io|
+          blob.local_io = io
+          file = blob.open(tmpdir: dir)
+
+          begin
+            assert_predicate file, :binmode?
+            assert_equal 0, file.pos
+            assert_equal dir, File.dirname(file.path)
+            assert_equal ".txt", File.extname(file.path)
+            assert_equal "local bytes", file.read
+          ensure
+            file.close!
+          end
+          assert_equal "local bytes", io.read
+        end
+        assert File.exist?(source.path)
+      end
+    end
+  end
+
+  test "open cleans up the tempfile when copying a local io fails" do
+    blob = create_blob(data: "local bytes")
+    blob.local_io = StringIO.new("local bytes")
+    file = Tempfile.new("local-io")
+    path = file.path
+
+    Tempfile.stub(:new, file) do
+      IO.stub(:copy_stream, ->(*) { raise IOError, "copy failed" }) do
+        assert_raises IOError do
+          blob.open { flunk "unexpected yield" }
+        end
+      end
+    end
+
+    assert_predicate file, :closed?
+    assert_not File.exist?(path)
+  ensure
+    file&.close!
+  end
+
+  test "open without a block cleans up the tempfile when copying a local io fails" do
+    blob = create_blob(data: "local bytes")
+    io = StringIO.new("local bytes")
+    io.close
+    blob.local_io = io
+    file = Tempfile.new("local-io")
+    path = file.path
+
+    Tempfile.stub(:new, file) do
+      assert_raises(IOError) { blob.open }
+    end
+
+    assert_predicate file, :closed?
+    assert_not File.exist?(path)
+  ensure
+    file&.close!
   end
 
   test "open keeps a filename extension the content type accounts for" do

@@ -71,6 +71,8 @@ module ActiveSupport
       end
 
       # Advertise cache versioning support.
+      #
+      #: () -> bool
       def self.supports_cache_versioning?
         true
       end
@@ -482,7 +484,7 @@ module ActiveSupport
 
         def failsafe(method, returning: nil)
           yield
-        rescue ::RedisClient::ConnectionError => error
+        rescue ::RedisClient::Error => error
           @error_handler&.call(method: method, exception: error, returning: returning)
           returning
         end

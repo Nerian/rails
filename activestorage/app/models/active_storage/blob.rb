@@ -135,6 +135,35 @@ class ActiveStorage::Blob < ActiveStorage::Record
       SecureRandom.base36(length)
     end
 
+    # Generates a unique key for a new blob by joining `global_prefix` (which defaults to
+    # `config.active_storage.blob_prefix`), `prefix` and a secure token with slashes. `prefix`
+    # can be a single value or an array of segments.
+    #
+    # ```
+    # ActiveStorage.blob_prefix = "active_storage"
+    #
+    # ActiveStorage::Blob.generate_unique_key
+    # # => "active_storage/xtapjjcjiudrlk3tmwyjgpuobabd"
+    # ActiveStorage::Blob.generate_unique_key(prefix: [ "tenants", 42 ])
+    # # => "active_storage/tenants/42/xtapjjcjiudrlk3tmwyjgpuobabd"
+    # ```
+    #
+    # `nil`, `false` and empty segments and surrounding slashes are dropped, so `"/tenants/"`
+    # and `"tenants"` produce the same key. Raises ActiveStorage::InvalidKeyError when a prefix contains
+    # `.` or `..` segments.
+    #
+    # Use it to build the `key:` of blobs created outside an attachment, such as in a
+    # subclass of ActiveStorage::DirectUploadsController.
+    def generate_unique_key(prefix: nil, global_prefix: ActiveStorage.blob_prefix)
+      segments = [ global_prefix, *Array(prefix) ].compact_blank.flat_map { |part| part.to_s.split("/") }.compact_blank
+
+      if segments.intersect?(%w[ . .. ])
+        raise ActiveStorage::InvalidKeyError, "key prefix must not contain . or .. segments"
+      end
+
+      [ *segments, generate_unique_secure_token ].join("/")
+    end
+
     # Customize signed ID purposes for backwards compatibility.
     def combine_signed_id_purposes(purpose) # :nodoc:
       purpose.to_s
@@ -159,15 +188,17 @@ class ActiveStorage::Blob < ActiveStorage::Record
       end
     end
 
-    # Concatenate multiple blobs into a single "composed" blob.
+    # Concatenate multiple blobs into a single "composed" blob. The blob instance is going to
+    # be saved before the composed file is written to the service, so a failed save writes nothing.
     def compose(blobs, key: nil, filename:, content_type: nil, metadata: nil)
       raise ActiveRecord::RecordNotSaved, "All blobs must be persisted." if blobs.any?(&:new_record?)
 
       content_type ||= blobs.pluck(:content_type).compact.first
 
       new(key: key, filename: filename, content_type: content_type, metadata: metadata, byte_size: blobs.sum(&:byte_size)).tap do |combined_blob|
-        combined_blob.compose(blobs.pluck(:key))
+        combined_blob.composed = true
         combined_blob.save!
+        combined_blob.compose(blobs.pluck(:key))
       end
     end
 
@@ -214,11 +245,26 @@ class ActiveStorage::Blob < ActiveStorage::Record
 
   # Returns the key pointing to the file on the service that's associated with this blob. The key is the
   # secure-token format from \Rails in lower case. So it'll look like: xtapjjcjiudrlk3tmwyjgpuobabd.
+  # When `config.active_storage.blob_prefix` or an attachment's `:prefix` option is set, the token is
+  # preceded by those prefixes, like: active_storage/avatars/xtapjjcjiudrlk3tmwyjgpuobabd.
   # This key is not intended to be revealed directly to the user.
   # Always refer to blobs using the signed_id or a verified form of the key.
   def key
     # We can't wait until the record is first saved to have a key for it
-    self[:key] ||= self.class.generate_unique_secure_token(length: MINIMUM_TOKEN_LENGTH)
+    self[:key] ||= self.class.generate_unique_key
+  end
+
+  # Generates a key for a blob derived from this one, such as a variant or a preview image,
+  # so that it's stored under the same prefix as this blob.
+  def generate_derived_key # :nodoc:
+    if key_prefix
+      self.class.generate_unique_key(prefix: key_prefix, global_prefix: nil)
+    else
+      self.class.generate_unique_key
+    end
+  rescue ActiveStorage::InvalidKeyError
+    # A custom key can contain segments that new keys reject; don't fail to create variants of such a blob.
+    self.class.generate_unique_key
   end
 
   # Returns an ActiveStorage::Filename instance of the filename that can be
@@ -264,6 +310,12 @@ class ActiveStorage::Blob < ActiveStorage::Record
   # Returns true if the content_type of this blob is in the text range, like text/plain.
   def text?
     content_type&.start_with?("text")
+  end
+
+  # Returns true if the content_type of this blob is application/pdf or a
+  # PDF-based file, like Illustrator.
+  def pdf?
+    Marcel::Magic.child? content_type, "application/pdf"
   end
 
   # Returns the URL of the blob on the service. This returns a permanent URL for public files, and returns a
@@ -316,7 +368,6 @@ class ActiveStorage::Blob < ActiveStorage::Record
   end
 
   def compose(keys) # :nodoc:
-    self.composed = true
     service.compose(keys, key, **service_metadata)
   end
 
@@ -408,6 +459,10 @@ class ActiveStorage::Blob < ActiveStorage::Record
   end
 
   private
+    def key_prefix
+      key.rpartition("/").first.presence
+    end
+
     # The extension is there for tools that cannot tell the type from the bytes (316d87e4: ImageMagick
     # needs it for an SVG with no XML declaration), but some tools choose a decoder on it alone: FFmpeg
     # runs a `.avs` file as an AviSynth script. So the uploaded extension is kept only when it denotes
@@ -429,25 +484,32 @@ class ActiveStorage::Blob < ActiveStorage::Record
 
     # Opens a local io for reading, yielding a file-like object. If the io
     # is already a File with a path, yield it directly. Otherwise, copy to
-    # a tempfile first since analyzers need file paths.
+    # a tempfile first since analyzers need file paths. Without a block, the
+    # copy is returned and the caller is responsible for closing and unlinking it.
     #
     # Rack's multipart tempfile carries the uploaded filename's extension, so it is only yielded
     # directly when that is the extension #tempfile_extension would give it.
     def open_local_io(tmpdir:)
-      if local_io.respond_to?(:path) && local_io.path && File.exist?(local_io.path) &&
+      if block_given? && local_io.respond_to?(:path) && local_io.path && File.exist?(local_io.path) &&
           File.extname(local_io.path) == tempfile_extension
         local_io.rewind if local_io.respond_to?(:rewind)
-        yield local_io
-      else
-        Tempfile.open([ "ActiveStorage-#{id}-", tempfile_extension ], tmpdir) do |file|
-          file.binmode
-          local_io.rewind if local_io.respond_to?(:rewind)
-          IO.copy_stream(local_io, file)
-          local_io.rewind if local_io.respond_to?(:rewind)
-          file.rewind
-          yield file
-        end
+        return yield local_io
       end
+
+      file = Tempfile.new([ "ActiveStorage-#{id}-", tempfile_extension ], tmpdir, binmode: true)
+      local_io.rewind if local_io.respond_to?(:rewind)
+      IO.copy_stream(local_io, file)
+      local_io.rewind if local_io.respond_to?(:rewind)
+      file.rewind
+
+      if block_given?
+        yield file
+      else
+        keep_file = true
+        file
+      end
+    ensure
+      file&.close! unless keep_file
     end
 
     def extract_content_type(io)

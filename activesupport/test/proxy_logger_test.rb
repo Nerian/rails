@@ -34,6 +34,16 @@ module ActiveSupport
       assert_equal %w(REAL-1 PROXY-1), @io.string.split("\n")
     end
 
+    %i[debug info warn error fatal].each do |severity|
+      test "#{severity}? returns a boolean according to the proxy level" do
+        @logger.level = severity
+        assert_true @logger.public_send("#{severity}?")
+
+        @logger.level = ::Logger::UNKNOWN
+        assert_false @logger.public_send("#{severity}?")
+      end
+    end
+
     def test_silence
       @logger.silence do
         @logger.info("SILENCED")
@@ -99,6 +109,14 @@ module ActiveSupport
       @logger.ignore(/IGNORED/)
 
       @logger.error("PASSES \xE9".dup.force_encoding(Encoding::UTF_8))
+
+      assert_includes @io.string.b, "PASSES"
+    end
+
+    def test_ignore_forwards_messages_with_an_incompatible_encoding
+      @logger.ignore(/IGNORÉ/)
+
+      @logger.error("PASSES \xE9".b)
 
       assert_includes @io.string.b, "PASSES"
     end

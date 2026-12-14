@@ -338,13 +338,13 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     assert_equal "exotic", bulb.name
 
     bulb = car.awesome_bulbs.build(frickinawesome: false)
-    assert_equal false, bulb.frickinawesome
+    assert_false bulb.frickinawesome
 
     bulb = car.awesome_bulbs.create(frickinawesome: false)
-    assert_equal false, bulb.frickinawesome
+    assert_false bulb.frickinawesome
 
     bulb = car.awesome_bulbs.create!(frickinawesome: false)
-    assert_equal false, bulb.frickinawesome
+    assert_false bulb.frickinawesome
   end
 
   def test_build_and_create_from_association_should_respect_unscope_over_default_scope
@@ -360,13 +360,13 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     assert_nil bulb.name
 
     bulb = car.awesome_bulbs.unscope(where: :frickinawesome).build
-    assert_equal false, bulb.frickinawesome
+    assert_false bulb.frickinawesome
 
     bulb = car.awesome_bulbs.unscope(where: :frickinawesome).create
-    assert_equal false, bulb.frickinawesome
+    assert_false bulb.frickinawesome
 
     bulb = car.awesome_bulbs.unscope(where: :frickinawesome).create!
-    assert_equal false, bulb.frickinawesome
+    assert_false bulb.frickinawesome
   end
 
   def test_association_unscope_with_hash_in_array_removes_default_scope_condition
@@ -757,7 +757,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     assert_equal firm.limited_clients.length, firm.limited_clients.count
   end
 
-  def test_default_order
+  def test_fallback_order
     post = posts(:welcome)
 
     comments = post.comments.order(:body)
@@ -773,36 +773,36 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     assert_equal 1, comments.first.id
   end
 
-  def test_default_order_is_applied_when_the_target_is_loaded
+  def test_fallback_order_is_applied_when_the_target_is_loaded
     author = authors(:david)
 
-    # The generated SQL (used by pluck/count/to_sql) honors default_order.
-    assert_equal [6, 5, 4, 2, 1], author.posts_with_default_order.pluck(:id)
+    # The generated SQL (used by pluck/count/to_sql) honors fallback_order.
+    assert_equal [6, 5, 4, 2, 1], author.posts_with_fallback_order.pluck(:id)
 
     # The materialized collection must honor it too, not come back in
     # arbitrary database order.
-    assert_equal [6, 5, 4, 2, 1], author.posts_with_default_order.to_a.map(&:id)
-    assert_equal [6, 5, 4, 2, 1], author.posts_with_default_order.reload.map(&:id)
+    assert_equal [6, 5, 4, 2, 1], author.posts_with_fallback_order.to_a.map(&:id)
+    assert_equal [6, 5, 4, 2, 1], author.posts_with_fallback_order.reload.map(&:id)
   end
 
-  def test_default_order_is_applied_when_the_association_is_preloaded
+  def test_fallback_order_is_applied_when_the_association_is_preloaded
     id = authors(:david).id
     expected = [1, 2, 4, 5, 6]
 
-    assert_equal expected, Author.preload(:posts_with_ascending_default_order).find(id).posts_with_ascending_default_order.map(&:id)
+    assert_equal expected, Author.preload(:posts_with_ascending_fallback_order).find(id).posts_with_ascending_fallback_order.map(&:id)
   end
 
-  def test_default_order_option_overrides_default_order_in_scope_when_the_association_is_preloaded
+  def test_fallback_order_option_overrides_fallback_order_in_scope_when_the_association_is_preloaded
     author = authors(:david)
     expected = [1, 2, 4, 5, 6]
 
-    assert_equal expected, author.posts_with_default_order_overriding_scope.map(&:id)
-    assert_equal expected, Author.preload(:posts_with_default_order_overriding_scope).find(author.id).posts_with_default_order_overriding_scope.map(&:id)
+    assert_equal expected, author.posts_with_fallback_order_overriding_scope.map(&:id)
+    assert_equal expected, Author.preload(:posts_with_fallback_order_overriding_scope).find(author.id).posts_with_fallback_order_overriding_scope.map(&:id)
   end
 
-  def test_default_order_keeps_using_the_statement_cache
+  def test_fallback_order_keeps_using_the_statement_cache
     author = authors(:david)
-    association = author.association(:posts_with_default_order)
+    association = author.association(:posts_with_fallback_order)
 
     # The ORDER BY is baked into the cached SQL, so the statement cache must
     # not be bypassed.
@@ -1493,6 +1493,14 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     topic = Topic.select(:id).find(topics(:first).id)
 
     assert_no_queries { assert_equal 0, topic.replies.size }
+  end
+
+  def test_size_from_a_stale_cached_counter_does_not_mark_the_association_as_loaded
+    topic = Topic.select(:id).find(topics(:first).id)
+    topic.replies.size
+
+    assert_not_predicate topic.replies, :loaded?
+    assert_equal topics(:first).replies.to_a, topic.replies.to_a
   end
 
   def test_has_many_without_counter_cache_option
@@ -2211,7 +2219,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
   end
 
   def test_included_in_collection
-    assert_equal true, companies(:first_firm).clients.include?(Client.find(2))
+    assert_true companies(:first_firm).clients.include?(Client.find(2))
   end
 
   def test_included_in_collection_for_composite_keys
@@ -2245,7 +2253,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
   def test_included_in_collection_for_new_records
     client = Client.create(name: "Persisted")
     assert_nil client.client_of
-    assert_equal false, Firm.new.clients_of_firm.include?(client),
+    assert_false Firm.new.clients_of_firm.include?(client),
      "includes a client that does not belong to any firm"
   end
 
@@ -2273,7 +2281,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     firm.save
     firm.reload
     assert_equal 2, firm.clients.length
-    assert_equal false, firm.clients.include?(:first_client)
+    assert_false firm.clients.include?(:first_client)
   end
 
   def test_replace_failure
@@ -2427,7 +2435,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     firm.save!
 
     assert_equal 2, firm.clients.reload.size
-    assert_equal true, firm.clients.include?(companies(:second_client))
+    assert_true firm.clients.include?(companies(:second_client))
   end
 
   def test_get_ids_for_through
@@ -2470,7 +2478,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
 
     assert_no_queries do
       assert_predicate firm.clients, :loaded?
-      assert_equal true, firm.clients.include?(client)
+      assert_true firm.clients.include?(client)
     end
   end
 
@@ -2481,7 +2489,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     firm.reload
     assert_not_predicate firm.clients, :loaded?
     assert_queries_count(1) do
-      assert_equal true, firm.clients.include?(client)
+      assert_true firm.clients.include?(client)
     end
     assert_not_predicate firm.clients, :loaded?
   end
@@ -2491,7 +2499,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     client = Client.create!(name: "Not Associated")
 
     assert_not_predicate firm.clients, :loaded?
-    assert_equal false, firm.clients.include?(client)
+    assert_false firm.clients.include?(client)
   end
 
   def test_calling_first_nth_or_last_on_association_should_not_load_association
@@ -2795,7 +2803,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
   def test_include_method_in_has_many_association_should_return_true_for_instance_added_with_build
     post = Post.new
     comment = post.comments.build
-    assert_equal true, post.comments.include?(comment)
+    assert_true post.comments.include?(comment)
   end
 
   def test_load_target_respects_protected_attributes
@@ -2816,7 +2824,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     # assignment is used, it won't get updated and will still be false.
     first = topic.replies.to_a.first
     assert_equal reply.id, first.id
-    assert_equal true, first.approved?
+    assert_true first.approved?
   end
 
   def test_to_a_should_dup_target
@@ -3062,6 +3070,21 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     assert_equal [bulb1, bulb2], Car.eager_load(:all_bulbs).find(car.id).all_bulbs.sort_by(&:id)
   end
 
+  test "can unscope the default scope of the associated model when joined under an alias" do
+    car = Car.create!
+    Bulb.create! name: "other", car: car
+
+    assert_equal [car], Car.joins(:all_bulbs).where(all_bulbs: { name: "other" }).to_a
+  end
+
+  test "unscoping the default scope of an aliased join keeps it on another join of the same table" do
+    car = Car.create!
+    Bulb.create! name: "defaulty", car: car
+    Bulb.create! name: "other",    car: car
+
+    assert_equal 2, Car.joins(:bulbs, :all_bulbs).where(id: car.id).count
+  end
+
   test "can unscope and where the default scope of the associated model" do
     car = Car.create!
     bulb1 = Bulb.create! name: "defaulty", car: car
@@ -3078,6 +3101,110 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
 
     assert_equal [bulb1], car.bulbs
     assert_equal [bulb2], car.old_bulbs
+  end
+
+  test "the association scope can't unscope the foreign key" do
+    car = Car.create!
+    bulb = Bulb.create! name: "defaulty", car: car
+    Bulb.create! name: "defaulty", car: Car.create!
+
+    assert_equal [bulb], car.bulbs_unscoping_car_id
+    assert_equal 1, car.bulbs_unscoping_car_id.count
+    assert_equal [bulb], Car.preload(:bulbs_unscoping_car_id).find(car.id).bulbs_unscoping_car_id
+    assert_equal [bulb], Car.eager_load(:bulbs_unscoping_car_id).find(car.id).bulbs_unscoping_car_id
+    assert_equal car.id, car.bulbs_unscoping_car_id.build.car_id
+  end
+
+  test "unscoping the where clause in the association scope keeps the foreign key" do
+    car = Car.create!
+    bulb1 = Bulb.create! name: "defaulty", car: car
+    bulb2 = Bulb.create! name: "other",    car: car
+    other_bulb = Bulb.create! name: "other", car: Car.create!
+
+    assert_equal [bulb1, bulb2], car.all_bulbs2.sort_by(&:id)
+
+    car.all_bulbs2.update_all(name: "updated")
+    assert_equal "other", other_bulb.reload.name
+  end
+
+  test "the association scope removing the foreign key is deprecated when association_scope_keeps_owner_conditions is false" do
+    car = Car.create!
+    bulb = Bulb.create! name: "defaulty", car: car
+    Bulb.create! name: "defaulty", car: Car.create!
+    message = /conditions tying the records to the owner on `bulbs.car_id` of the `Car#bulbs_unscoping_car_id` association/
+
+    ActiveRecord.with(association_scope_keeps_owner_conditions: false) do
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal Bulb.all.sort_by(&:id), car.bulbs_unscoping_car_id.sort_by(&:id)
+      end
+      assert_not_deprecated(ActiveRecord.deprecator) do
+        assert_equal [bulb], Car.preload(:bulbs_unscoping_car_id).find(car.id).bulbs_unscoping_car_id
+        assert_equal [bulb], Car.eager_load(:bulbs_unscoping_car_id).find(car.id).bulbs_unscoping_car_id
+      end
+    end
+  end
+
+  test "the association scope can't replace the polymorphic type" do
+    post = TaggedPost.create!(title: "Tagged", body: "Post")
+    Tagging.create!(taggable: post).update_columns(taggable_type: "TaggedPost")
+    Tagging.create!(taggable: post)
+
+    assert_empty post.taggings
+    assert_empty TaggedPost.preload(:taggings).find(post.id).taggings
+    assert_empty TaggedPost.eager_load(:taggings).find(post.id).taggings
+    assert_empty TaggedPost.joins(:taggings).where(id: post.id)
+  end
+
+  test "the association scope can't remove the polymorphic type" do
+    post = posts(:welcome)
+    Tagging.create!(taggable: post).update_columns(taggable_type: "Other")
+    expected = post.taggings.sort_by(&:id)
+
+    assert_equal expected, post.taggings_unscoping_type.sort_by(&:id)
+    assert_equal expected, Post.preload(:taggings_unscoping_type).find(post.id).taggings_unscoping_type.sort_by(&:id)
+    assert_equal expected, Post.eager_load(:taggings_unscoping_type).find(post.id).taggings_unscoping_type.sort_by(&:id)
+  end
+
+  test "the association scope replacing the polymorphic type is deprecated when association_scope_keeps_owner_conditions is false" do
+    post = TaggedPost.create!(title: "Tagged", body: "Post")
+    Tagging.create!(taggable: post).update_columns(taggable_type: "TaggedPost")
+    Tagging.create!(taggable: post)
+    tagging = Tagging.find_by!(taggable_type: "TaggedPost")
+    message = /conditions tying the records to the owner on `taggings.taggable_type` of the `TaggedPost#taggings` association/
+
+    ActiveRecord.with(association_scope_keeps_owner_conditions: false) do
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal [tagging], post.taggings.to_a
+      end
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal [tagging], TaggedPost.preload(:taggings).find(post.id).taggings
+      end
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal [tagging], TaggedPost.eager_load(:taggings).find(post.id).taggings
+      end
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal [post], TaggedPost.joins(:taggings).where(id: post.id).to_a
+      end
+    end
+  end
+
+  test "the association scope removing the polymorphic type is deprecated when association_scope_keeps_owner_conditions is false" do
+    post = posts(:welcome)
+    Tagging.create!(taggable: post).update_columns(taggable_type: "Other")
+    expected = Tagging.where(taggable_id: post.id).sort_by(&:id)
+    message = /conditions tying the records to the owner on `taggings.taggable_type` of the `Post#taggings_unscoping_type` association/
+
+    ActiveRecord.with(association_scope_keeps_owner_conditions: false) do
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal expected, post.taggings_unscoping_type.sort_by(&:id)
+      end
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal expected, Post.preload(:taggings_unscoping_type).find(post.id).taggings_unscoping_type.sort_by(&:id)
+      end
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal expected, Post.eager_load(:taggings_unscoping_type).find(post.id).taggings_unscoping_type.sort_by(&:id)
+      end
+    end
   end
 
   test "unscopes the default scope of associated model when used with include" do
@@ -3433,7 +3560,7 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
       :anonymous_class, :primary_key, :foreign_key, :dependent, :validate, :inverse_of,
       :strict_loading, :query_constraints, :deprecated, :autosave, :class_name, :before_add,
       :after_add, :before_remove, :after_remove, :extend, :counter_cache, :join_table,
-      :index_errors, :default_order, :as, :through
+      :index_errors, :fallback_order, :as, :through
     MESSAGE
   end
 
@@ -3516,7 +3643,7 @@ class AsyncHasManyAssociationsTest < ActiveRecord::TestCase
       end
 
       assert_equal 1, events.size
-      assert_equal true, events.first.payload[:async]
+      assert_true events.first.payload[:async]
     end
   end
 end
@@ -3589,5 +3716,26 @@ class DeprecatedHasManyAssociationsTest < ActiveRecord::TestCase
       @car.destroy
     end
     assert_predicate @car, :destroyed?
+  end
+end
+
+class HasManyOwnerConditionsSerializationTest < ActiveRecord::TestCase
+  # Array#- hashes its elements, serializing bind values, once both sides have more than 16.
+  KEYS = Array.new(17) { |i| :"key#{i}" }
+
+  test "joining an association whose default scope has an out of range condition matches no records" do
+    child = Class.new(ActiveRecord::Base) do
+      self.table_name = "owner_conditions_children"
+      default_scope { where(KEYS.index_with(1).merge(key0: 2**70)) }
+    end
+    parent = Class.new(ActiveRecord::Base) do
+      self.table_name = "owner_conditions_parents"
+      has_many :children, anonymous_class: child, foreign_key: :parent_id
+    end
+    owner = parent.create!
+    child.unscoped.create!(parent_id: owner.id)
+
+    assert_empty parent.joins(:children)
+    assert_empty parent.eager_load(:children).where.not(children: { id: nil })
   end
 end

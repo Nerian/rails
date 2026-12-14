@@ -1,3 +1,593 @@
+*   Add `config.active_record.postgresql_adapter_unqualified_extension_names`
+    to make `PostgreSQLAdapter#extensions` return extension names only.
+
+    Since Rails 8.0 it can return a schema-qualified name, such as
+    `"heroku_ext.pgcrypto"`. With this option it returns the extension name
+    only, such as `"pgcrypto"`, as an extension has an unqualified name and
+    does not belong to a schema.
+
+    The option is enabled by `config.load_defaults 8.2`.
+
+    *Yasuo Honda*
+
+*   Fix `parallelize_teardown` blocks running against discarded connection pools.
+
+    Since 8.1.4, Active Record discarded every connection pool before the
+    application's `parallelize_teardown` blocks ran, so a block that used the
+    database raised. The parent process also ran those blocks again, with no
+    worker number. They now run only in the workers, with usable pools, and the
+    parent discards its pools after the workers have exited.
+
+    *Alan Lacerda*
+
+*   Raise instead of dropping a transaction that already sent queries when `verify!` reconnects.
+
+    On a lost connection, `verify!` and `reconnect!(restore_transactions: true)`
+    reconnected and returned with no transaction open when the transaction
+    already sent queries and so could not be restored. Later writes in the
+    `transaction` block were committed at once, and its rollback did not undo
+    them. In transactional tests, writes after a lost connection leaked into
+    later tests. They now raise `ActiveRecord::ConnectionFailed` and leave the
+    transaction open for the block to roll back.
+
+    *Rafael Mendonça França*
+
+*   Fix enum predicates on attributes declared with `encrypts`.
+
+    `published?` compared the ciphertext with the enum value, so it always
+    returned `false`. The encryption now wraps the enum, and any other
+    attribute decoration, whichever is declared first.
+
+    *Manh Kha*
+
+*   Honor MySQL `algorithm:` and `lock:` options in `remove_reference`.
+
+    `remove_reference(:posts, :user, algorithm: :inplace, lock: :none)` and
+    `t.remove_references` in `change_table` silently dropped the options and
+    ran a plain `ALTER TABLE`, even for an invalid algorithm.
+
+    *Bastin*
+
+*   Restore a savepoint when `reconnect!` loses the connection while sending its `SAVEPOINT`.
+
+    The `SAVEPOINT` marked its own transaction as dirty, so the retry of
+    `reconnect!` restored no transaction and returned with none open. Writes
+    inside the `transaction` blocks were then committed at once, and a rollback
+    of those blocks did not undo them.
+
+    *Rafael Mendonça França*
+
+*   Don't re-send a retryable query after its `retry_deadline` has passed.
+
+    A query that failed with a connection error was re-sent once the reconnect
+    finished, even when the reconnect itself took the query past its
+    `retry_deadline`. It now raises the original error instead.
+
+    *Rafael Mendonça França*
+
+*   Save nested autosave changes of records added to an autosave `has_and_belongs_to_many`
+    or `has_many :through` collection.
+
+    An existing record without changes of its own lost the changes of its autosave
+    associations when it was added to such a collection of a new record. They are now
+    saved with the owner.
+
+    Fixes #32476.
+
+    *Édipo Féderle* and *Rafael Mendonça França*
+
+*   Keep the enclosing `prevent_writes` when `connected_to` or `connected_to_all_shards`
+    swaps only the shard.
+
+    Writes inside `connected_to(shard:)` or `connected_to_all_shards` within
+    `while_preventing_writes` or `connected_to(..., prevent_writes: true)` now
+    raise `ActiveRecord::ReadOnlyError`.
+
+    *Asım Mirza Çiftler*
+
+*   Fix `encrypts` in a subclass adding the attribute to the `encrypted_attributes`
+    of its parent and siblings.
+
+    *Asım Mirza Çiftler*
+
+*   Add `ActiveRecord::Relation#distinct_on` to keep the first record of each set
+    of records with the same values in the given columns.
+
+    ```ruby
+    Message.order(:user_id, created_at: :desc).distinct_on(:user_id)
+    # => the latest message of each user
+    ```
+
+    PostgreSQL uses `DISTINCT ON`. Other databases use the `ROW_NUMBER()` window
+    function, which needs MySQL 8.0 or MariaDB 10.2.
+
+    *Ali Ismayilov*
+
+*   Prevent deadlocks between transactions that touch the same records through `touch: true` associations.
+
+    Records are now sorted before their `before_commit` callbacks run: deepest
+    `belongs_to ..., touch: true` chain first, then by table name, then by id.
+    Concurrent transactions that touch the same parents now update them in the
+    same order instead of the order the records were saved in.
+
+    *Andrew Vit*
+
+*   Fix a connection checkout waiting for its whole `checkout_timeout` after
+    another thread failed to establish a connection.
+
+    A connection that is being established counts towards the size of the pool,
+    so a checkout that found the pool full because of one started to wait for
+    a connection to be checked in. When that connection could not be
+    established, nothing woke the waiting checkout, which raised
+    `ActiveRecord::ConnectionTimeoutError` on a pool below its maximum size.
+    It now establishes its own connection.
+
+    *Rafael Mendonça França*
+
+*   Fix a connection checkout waiting for its whole `checkout_timeout` while the pool has room.
+
+    A checkout that found new connections blocked by a `disconnect` or
+    `clear_reloadable_connections` in another thread could start to wait only
+    after that operation had finished and made connections for the waiting
+    threads, so nothing woke it. `flush` could also take the connection a
+    checkin had just handed to a waiting thread, and unlike `remove` it did not
+    make a new one for it. Either way the checkout raised
+    `ActiveRecord::ConnectionTimeoutError` on a pool below its maximum size.
+
+    *Rafael Mendonça França*
+
+*   Deprecate passing a schema-qualified extension name to `enable_extension`
+    and `disable_extension` on PostgreSQL in favor of the `:schema` option.
+
+    An extension is not a schema object; the schema only names where its
+    member objects go.
+
+    ```ruby
+    # Before
+    enable_extension "heroku_ext.pgcrypto"
+
+    # After
+    enable_extension "pgcrypto", schema: "heroku_ext"
+    ```
+
+    `db/schema.rb` is dumped with the new syntax.
+    `disable_extension` accepts `:schema` so that such a migration can be
+    reverted. Migrations and schema files for 8.1 or earlier keep accepting
+    the schema-qualified name without a warning.
+
+    *Yasuo Honda*
+
+*   Fix `in_batches` and `find_each` on a relation with an offset.
+
+    The offset was applied again to every batch query and kept on the yielded
+    relations, so batches skipped records and `update_all` / `delete_all` on
+    them missed records.
+
+    ```ruby
+    Post.order(:id).offset(1).limit(3).in_batches(of: 2).update_all(views: 1)
+    # Before: updates 1 record
+    # After:  updates 3 records
+    ```
+
+    *Ryuta Kamizono*
+
+*   Honor MySQL `algorithm:` and `lock:` options in `remove_timestamps`.
+
+    This also applies them when `change_table` removes timestamps and when
+    a migration reverts `add_timestamps`.
+
+    *Kengo Johira*
+
+*   Honor MySQL `algorithm:` and `lock:` options when removing multiple columns.
+
+    *Andy Wang*
+
+*   Don't wrap an ordered recursive CTE term in parentheses on SQLite.
+
+    `with_recursive` with an `ORDER BY` in the recursive term generated
+    `UNION ALL (SELECT ... ORDER BY ...)`, which SQLite rejects as invalid
+    syntax inside a compound SELECT. The term is no longer parenthesized.
+
+    *M Ibtehaj Nasar*
+
+*   Batch over several columns with a row value comparison on PostgreSQL and SQLite.
+
+    `find_each`, `find_in_batches` and `in_batches` over a composite primary key
+    or several `cursor:` columns asked for each batch after the first with
+    `a > x OR (a = x AND b > y)`. The database could only use that as a filter
+    over an index on `(a, b)`, so every batch read again all the rows before the
+    cursor, and walking a table took time proportional to the square of its
+    size. When the columns are all in the same order, batches now ask for
+    `(a, b) > (x, y)` instead, which reads the index from the cursor.
+
+    *Jose Galisteo*
+
+*   Support `enforced:` option of `add_check_constraint` on MySQL 8.0.16+.
+
+    ```ruby
+    add_check_constraint :products, "price > 0", name: "price_check", enforced: false
+    # => ALTER TABLE `products` ADD CONSTRAINT price_check CHECK (price > 0) NOT ENFORCED
+    ```
+
+    MariaDB does not support `NOT ENFORCED`, so the option raises `ArgumentError` there.
+
+    *Juanito Fatas*
+
+*   Deprecate `ActiveRecord::Relation#joined_includes_values`.
+
+    It was an internal helper for `eager_loading?` that was public by accident.
+    Use `eager_loading?` to check whether a relation will be eager loaded.
+
+    *Ryuta Kamizono*
+
+*   Use identity columns for integer primary keys on PostgreSQL.
+
+    `create_table` now creates the primary key as a
+    `GENERATED BY DEFAULT AS IDENTITY` column instead of a `bigserial` one.
+    Identity columns are the SQL standard way to generate column values, and
+    the PostgreSQL wiki recommends them over `serial` for new applications.
+
+    ```ruby
+    class CreateItems < ActiveRecord::Migration[8.2]
+      def change
+        create_table :items
+      end
+    end
+    ```
+
+    ```sql
+    CREATE TABLE "items" ("id" bigint GENERATED BY DEFAULT AS IDENTITY NOT NULL PRIMARY KEY)
+    ```
+
+    Migrations written for Rails 8.1 or older keep creating `bigserial`
+    primary keys. The same migration with `ActiveRecord::Migration[8.1]`
+    runs:
+
+    ```sql
+    CREATE TABLE "items" ("id" bigserial NOT NULL PRIMARY KEY)
+    ```
+
+    `bigserial` primary keys are now dumped as `id: :bigserial`, so `schema.rb`
+    of an existing application changes when it is dumped again.
+
+    Other columns become identity columns with `identity: true`, and the
+    schema dumper keeps them in `schema.rb`:
+
+    ```ruby
+    create_table :items do |t|
+      t.bigint :number, identity: true
+    end
+    ```
+
+    Identity columns that already exist in the database are now dumped with
+    `identity: true` too. Previously an identity primary key was dumped as
+    `id: :bigint, default: nil`, which `schema.rb` loaded as a column that does
+    not generate its values.
+
+    *Yasuo Honda*
+
+*   Fix `rename_table` on PostgreSQL to rename the primary key index regardless of the primary key's default.
+
+    Previously the index was renamed only when the primary key had a sequence or a `uuid_generate_*()` or `gen_random_uuid()` default. A table keyed by `uuidv7()` or by a column with no default kept its old index name.
+
+    Fixes #60112.
+
+    *Darron Schall*
+
+*   Fix explicit `nil` values being ignored for nullable columns with default functions when `partial_inserts = false`.
+
+    Previously, explicitly setting a nullable column to `nil` would be ignored and the
+    database default function would be used instead.
+
+    ```ruby
+    # Schema: nullable column with default function
+    t.timestamp :perform_at, default: -> { "CURRENT_TIMESTAMP" }
+
+    class Model < ApplicationRecord
+      self.partial_inserts = false
+    end
+
+    # Before
+    Model.create!(perform_at: nil).perform_at # => CURRENT_TIMESTAMP
+    # After
+    Model.create!(perform_at: nil).perform_at # => nil
+    ```
+
+    *Max Romaniv*
+
+*   Fix duplicate `after_commit` callback registration for `dependent: :destroy_async` in class inheritance.
+
+    *Yuji Teshima*
+
+*   Fix `first(n)` on scoped `disable_joins` associations that take their order from a through association. It now returns up to `n` records in that order.
+
+    *Andy Wang*
+
+*   Allow requesting a named row-lock strength with `lock`, `lock!`, and
+    `with_lock` by passing a symbol, resolved by the database adapter:
+
+    ```ruby
+    Account.lock(:no_key_update).find(1)  # SELECT ... FOR NO KEY UPDATE
+    account.with_lock(:share) { ... }     # FOR SHARE / LOCK IN SHARE MODE
+    ```
+
+    PostgreSQL and MySQL support `:update` and `:share`. PostgreSQL also
+    supports `:no_key_update` and `:key_share`. Both adapters raise
+    `ArgumentError` for an unsupported strength. Previously, passing a symbol
+    silently disabled locking.
+
+    SQLite continues to ignore all lock clauses, including unknown lock
+    strengths.
+
+    On PostgreSQL, `:no_key_update` provides the same mutual exclusion
+    between writers as `FOR UPDATE` without blocking the `FOR KEY SHARE`
+    locks taken by foreign-key checks — so inserts into tables referencing
+    the locked row no longer queue behind it.
+
+    *Mikael Henriksson*
+
+*   Clear `fallback_order` when calling `reorder`.
+
+    Previously, `reorder(nil)` removed only explicit ordering, so a relation
+    with a `fallback_order` was still ordered by it. `reorder` now replaces
+    both explicit and fallback ordering.
+
+    ```ruby
+    Post.fallback_order(:title).reorder(nil)
+    # SELECT "posts".* FROM "posts"
+    ```
+
+    When you merge a relation that uses `reorder`, Rails also replaces both
+    orders on the receiver. Rails keeps a `fallback_order` that you set after
+    `reorder` on the relation that you merge in.
+
+    *Kengo Johira*
+
+*   Ignore a schema cache dump that can't be deserialized instead of raising.
+
+    A dump can reference classes that no longer exist, for instance after
+    upgrading Rails, or be truncated. Loading it used to raise every time the
+    schema cache was accessed, and prevented the application from booting with
+    `config.active_record.check_schema_cache_dump_version = false`. A warning
+    is now emitted, the error is reported to `Rails.error` as handled, and the
+    schema is loaded from the database instead, as is already the case for an
+    expired dump.
+
+    *Lasha Abulashvili*
+
+*   Bump the minimum supported SQLite version to 3.37.0.
+
+    SQLite 3.37.0 introduced `pragma_table_list`, which the SQLite3 adapter
+    has used to list tables and views since Rails 8.0 (#52354). On SQLite 3.35
+    and 3.36, table listing and uncached schema discovery fail with
+    "no such table: pragma_table_list"; make the requirement explicit.
+
+    *Thomas Klemm*
+
+*   Don't compare owner conditions when joining an association without a scope.
+
+    Comparing the where clauses could serialize their bind values early, so a
+    join raised `ActiveModel::RangeError` for an out of range condition in the
+    target's default scope instead of matching no records.
+
+    *Thomas Klemm*
+
+*   Add `change_check_constraint` to change a check constraint between `ENFORCED`
+    and `NOT ENFORCED` on PostgreSQL 19+.
+
+    ```ruby
+    change_check_constraint :products, name: "price_check", enforced: false
+    # => ALTER TABLE "products" ALTER CONSTRAINT "price_check" NOT ENFORCED
+
+    change_check_constraint :products, name: "price_check", enforced: true
+    # => ALTER TABLE "products" ALTER CONSTRAINT "price_check" ENFORCED
+    ```
+
+    Changing a constraint to `ENFORCED` checks all existing rows.
+
+    *Yasuo Honda*
+
+*   Add `enforced:` option to `add_check_constraint` for PostgreSQL 18+.
+
+    When `enforced: false` is passed, the constraint is created as `NOT ENFORCED`,
+    so PostgreSQL does not check it when rows are inserted or updated.
+
+    ```ruby
+    add_check_constraint :products, "price > 0", name: "price_check", enforced: false
+    # => ALTER TABLE "products" ADD CONSTRAINT price_check CHECK (price > 0) NOT ENFORCED
+    ```
+
+    *Juanito Fatas*
+
+*   Fix lazily loading a `disable_joins` association ignoring the rest of its
+    scope, such as `select`, `limit`, `includes`, `readonly`, and
+    `strict_loading`.
+
+    Only the conditions and order of the scope were applied.
+
+    *Ryuta Kamizono*
+
+*   Fix preloading a `readonly` `has_many :through` with conditions returning
+    records that are not readonly.
+
+    *William T. Nelson*
+
+*   Deprecate passing the table name to `Arel::Table.new` positionally.
+
+    `Arel::Table.new` now takes the table name as the `name:` keyword. The
+    positional form that Rails 8.1 and earlier accept, and that many gems and
+    apps use, keeps working with a deprecation warning.
+
+    ```ruby
+    Arel::Table.new(:users)        # deprecated
+    Arel::Table.new(name: :users)
+    ```
+
+    *Thomas Klemm*
+
+*   Find the existing check constraint by its name alone in `add_check_constraint`
+    with `if_not_exists: true` and in `remove_check_constraint`.
+
+    The `validate:` option was compared with the validated state of the existing
+    constraint. Once a constraint added with `validate: false` had been validated,
+    `add_check_constraint ..., validate: false, if_not_exists: true` tried to add
+    it again, and `remove_check_constraint ..., validate: false` raised or, with
+    `if_exists: true`, did nothing.
+
+    *Yasuo Honda*
+
+*   Ignore `validate:` and `enforced:` when `remove_foreign_key` looks up the
+    foreign key to remove.
+
+    These options were compared with the current state of the foreign key. Once a
+    foreign key added with `validate: false` had been validated,
+    `remove_foreign_key ..., validate: false` raised `ArgumentError`.
+
+    *Yasuo Honda*
+
+*   Return all records from `in_order_of` with `filter: false` when no values are left.
+
+    An empty `values` list, or one where every value is dropped because the column
+    cannot represent it, returned no records even with `filter: false`, which is
+    documented to include all results. The relation is now returned unordered, as
+    `Enumerable#in_order_of` does.
+
+    ```ruby
+    Post.in_order_of(:status, [], filter: false).count
+    # Before: 0
+    # After: Post.count
+    ```
+
+    *Carlos Daniel Pohlod*
+
+*   Log source location when scoped order is ignored in batching.
+
+    *fatkodima*
+
+*   Add `config.active_record.association_scope_keeps_owner_conditions` to
+    always apply the conditions tying the records of an association to the
+    owner, and deprecate removing them with the association scope.
+
+    `unscope(where: ...)`, `unscope(:where)`, and `rewhere` in an association
+    scope could remove the foreign key condition when loading the association,
+    so it loaded records of other owners, and `update_all`, `delete_all`, and
+    `dependent: :delete_all` affected them. Preloading, eager loading, and
+    joins already kept it. They could also remove or replace the polymorphic
+    type condition of an `as:` association in every path, so the association
+    loaded records it doesn't write: `taggings.create!` still stores the
+    owner's `polymorphic_name`.
+
+    When enabled (the default for new applications), these conditions are
+    always applied. Otherwise the old behavior is kept with a deprecation
+    warning, and in Rails 9.0 they will always be applied.
+
+    ```ruby
+    class Car < ActiveRecord::Base
+      has_many :all_bulbs, -> { unscope(:where) }, class_name: "Bulb"
+    end
+
+    car.all_bulbs
+    # Before: SELECT "bulbs".* FROM "bulbs"
+    # After:  SELECT "bulbs".* FROM "bulbs" WHERE "bulbs"."car_id" = ?
+    ```
+
+    To load records of other owners, use a scope or a method instead of the
+    association. To store a different polymorphic type for the owner,
+    override `polymorphic_name`. To query records of another type, use
+    `foreign_key:` and `where` instead of `as:`.
+
+    ```ruby
+    class User < ActiveRecord::Base
+      def messages
+        Message.where(sender: self).or(Message.where(recipient: self))
+      end
+    end
+
+    class TaggedPost < Post
+      def self.polymorphic_name = name
+      has_many :taggings, as: :taggable
+    end
+    ```
+
+    *Ryuta Kamizono*
+
+*   Fix `has_many :through` with `disable_joins: true` ignoring the polymorphic
+    type condition of an `as:` association in the chain.
+
+    ```ruby
+    class Post < ActiveRecord::Base
+      has_many :taggings, as: :taggable
+      has_many :tags, through: :taggings, disable_joins: true
+    end
+
+    post.tags
+    # Before: SELECT "taggings"."tag_id" FROM "taggings" WHERE "taggings"."taggable_id" = ?
+    # After:  SELECT "taggings"."tag_id" FROM "taggings" WHERE "taggings"."taggable_id" = ? AND "taggings"."taggable_type" = ?
+    ```
+
+    *Ryuta Kamizono*
+
+*   Fix a `has_many :through` applying the default scope and STI type condition
+    of its through model to the wrong table when the same table appears more
+    than once in the chain.
+
+    ```ruby
+    class Comment < ActiveRecord::Base
+      default_scope { where(deleted_at: nil) }
+      has_many :children, class_name: "Comment", foreign_key: :parent_id
+      has_many :grandchildren, through: :children, source: :children
+    end
+
+    comment.grandchildren
+    # Before: grandchildren of deleted children were included
+    # After:  the default scope also applies to the children
+    ```
+
+    *Ryuta Kamizono*
+
+*   Fix grouped calculations and `pluck` returning uncast values for a column
+    unknown to the schema.
+
+    Grouping by or plucking a column of a joined subquery or a CTE now casts
+    it with the column type the database reports for the result.
+
+    ```ruby
+    Topic.with(read_topics: Topic.select("id AS topic_id", :last_read)).joins(:read_topics).where(id: 1).pluck("read_topics.last_read")
+    # => ["2004-04-15"] before
+    # => [Thu, 15 Apr 2004] now
+    ```
+
+    *Ryuta Kamizono*
+
+*   Fix preloading a `has_many :through` with conditions ignoring them when its
+    through association is a `has_many :through` with conditions that preloads
+    (or includes, or eager loads) the source association.
+
+    *Ryuta Kamizono*
+
+*   Fix preloading a scoped nested `has_many :through` association after a
+    sibling association loaded its records.
+
+    When its source association was itself a through association (or a
+    `has_and_belongs_to_many`), its order or `readonly` was dropped; when its
+    through association was, its conditions were.
+
+    ```ruby
+    class Magazine < ActiveRecord::Base
+      has_many :sections
+      has_many :articles, through: :sections
+      has_many :latest_articles, -> { order(id: :desc) }, through: :sections, source: :articles
+    end
+
+    class Section < ActiveRecord::Base
+      has_and_belongs_to_many :articles
+    end
+
+    Magazine.preload(:articles, :latest_articles).first.latest_articles # => now sorted by id desc
+    ```
+
+    *Clément Joubert*
+
 *   Fix joining through an association whose scope has references and includes
     aliasing a later join of an included table.
 
@@ -111,16 +701,16 @@
 
     *Kengo Johira*
 
-*   Fix a `default_order` being ignored by a `disable_joins` through association.
+*   Fix a `fallback_order` being ignored by a `disable_joins` through association.
 
     An explicit order in an association's scope was carried over to the
-    queries the chain is split into, but a `default_order` was dropped, so the
+    queries the chain is split into, but a `fallback_order` was dropped, so the
     records came back in whatever order the database returned them.
 
     ```ruby
     class Author < ApplicationRecord
       has_many :comments, through: :posts
-      has_many :ratings, -> { default_order(value: :desc) },
+      has_many :ratings, -> { fallback_order(value: :desc) },
         through: :comments, disable_joins: true
     end
     ```
@@ -215,34 +805,33 @@
 
     *Wei-Lun Li*
 
-*   Fix `in_batches(use_ranges: true)` yielding relations that keep an ignored `default_order`.
+*   Fix `in_batches(use_ranges: true)` yielding relations that keep an ignored `fallback_order`.
 
-    Batching ignores `default_order` like an explicit order, but the ranged
+    Batching ignores `fallback_order` like an explicit order, but the ranged
     relations still carried it, adding a needless `ORDER BY` to each batch.
 
     *Clément Joubert*
 
-*   Support `unscope(:default_order)`.
+*   Support `unscope(:fallback_order)`.
 
-    Previously, `unscope(:default_order)` raised an `ArgumentError`. It now
-    removes default ordering while keeping explicit ordering, just like
-    `unscope(:order)` removes explicit ordering while keeping default ordering.
+    `unscope(:fallback_order)` removes the fallback order and keeps the explicit order.
+    `unscope(:order)` removes the explicit order and keeps the fallback order.
 
     ```ruby
-    Post.order(:id).default_order(:title).unscope(:default_order)
+    Post.order(:id).fallback_order(:title).unscope(:fallback_order)
     # SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
     ```
 
     *Kengo Johira*
 
-*   Fix eager loading with `limit` or `offset` on a relation with a `default_order`.
+*   Fix eager loading with `limit` or `offset` on a relation with a `fallback_order`.
 
-    The `SELECT DISTINCT` of primary keys ignored `default_order`, which raised
+    The `SELECT DISTINCT` of primary keys ignored `fallback_order`, which raised
     on PostgreSQL and MySQL because the `ORDER BY` columns were missing from
     its select list.
 
     ```ruby
-    Post.eager_load(:comments).default_order(:title).limit(2).offset(1)
+    Post.eager_load(:comments).fallback_order(:title).limit(2).offset(1)
     # => PG::InvalidColumnReference before, now loads the records
     ```
 
@@ -466,18 +1055,18 @@
 
     *Ryuta Kamizono*
 
-*   Exclude `default_order` from aggregate calculations.
+*   Exclude `fallback_order` from aggregate calculations.
 
-    Calculations such as `count` and `sum` now remove default ordering where they
+    Calculations such as `count` and `sum` now remove fallback ordering where they
     already remove explicit ordering. This avoids invalid SQL on PostgreSQL,
     including `distinct.count` with a custom select.
 
     *Kengo Johira*
 
-*   Exclude `default_order` in `Relation#exists?`.
+*   Exclude `fallback_order` in `Relation#exists?`.
 
     Previously, `exists?` only excluded explicit `order` values, causing
-    `default_order` to be retained in the query.
+    `fallback_order` to be retained in the query.
 
     *Kengo Johira*
 
@@ -1717,7 +2306,8 @@
 
     *Hartley McGuire*
 
-*   Add `#default_order` query method and association option which can be used to order records when no other order is specified.
+*   Add `#fallback_order` and the `fallback_order:` association option to order
+    records when the relation has no explicit order.
 
     This extends the functionality offered by `#implicit_order_column` to scopes and associations.
 
@@ -1725,9 +2315,9 @@
 
     ```ruby
     class Post < ApplicationRecord
-      has_many :comments, default_order: :likes
+      has_many :comments, fallback_order: :likes
       # .. or ..
-      has_many :comments, -> { default_order(:likes) }
+      has_many :comments, -> { fallback_order(:likes) }
     end
 
     post = Post.first
@@ -2129,7 +2719,7 @@
     ```ruby
     add_index :users, :email, algorithm: :inplace, lock: :none
     remove_index :users, :email, algorithm: :inplace, lock: :none
-    add_column :users, :name, :string, algorithm: :instant, lock: :none
+    add_column :users, :name, :string, algorithm: :instant
     change_column :users, :name, :string, null: false, algorithm: :inplace, lock: :none
     remove_column :users, :name, algorithm: :inplace, lock: :none
     rename_column :users, :name, :full_name, algorithm: :inplace, lock: :none

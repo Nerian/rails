@@ -146,7 +146,7 @@ module LocalCacheBehavior
   def test_local_cache_fetch_on_miss
     key = SecureRandom.uuid
     @cache.with_local_cache do
-      assert_equal false, @cache.exist?(key)
+      assert_false @cache.exist?(key)
       value = @cache.fetch(key) { "fetch-yielded" }
       assert_equal "fetch-yielded", value
 
@@ -201,8 +201,8 @@ module LocalCacheBehavior
       @cache.write(other_key, SecureRandom.alphanumeric)
       @cache.write(third_key, value)
       @cache.delete_matched("#{prefix}*")
-      assert_not @cache.exist?(key)
-      assert_not @cache.exist?(other_key)
+      assert_false @cache.exist?(key)
+      assert_false @cache.exist?(other_key)
       assert_equal value, @cache.read(third_key)
     end
   end
@@ -212,7 +212,7 @@ module LocalCacheBehavior
     @cache.with_local_cache do
       @cache.write(key, SecureRandom.alphanumeric)
       @peek.delete(key)
-      assert @cache.exist?(key)
+      assert_true @cache.exist?(key)
     end
   end
 
@@ -281,7 +281,7 @@ module LocalCacheBehavior
 
     @cache.with_local_cache do
       @cache.fetch(existing_key) { "exist" }
-      assert_equal false, @cache.exist?("known-missing")
+      assert_false @cache.exist?("known-missing")
 
       results = @cache.fetch_multi(known_missing_key, existing_key, unknown_key) { "fetch-yielded" }
       expected = {
@@ -293,6 +293,22 @@ module LocalCacheBehavior
 
       results = @peek.read_multi(known_missing_key, existing_key, unknown_key)
       assert_equal expected, results
+    end
+  end
+
+  def test_local_cache_of_fetch_multi_with_forced_cache_miss
+    cached_key = SecureRandom.uuid
+    other_key = SecureRandom.uuid
+
+    @cache.with_local_cache do
+      @cache.write(cached_key, "cached")
+
+      results = @cache.fetch_multi(cached_key, other_key, force: true) { "forced" }
+      expected = { cached_key => "forced", other_key => "forced" }
+      assert_equal expected, results
+
+      assert_equal expected, @cache.read_multi(cached_key, other_key)
+      assert_equal expected, @peek.read_multi(cached_key, other_key)
     end
   end
 
@@ -443,7 +459,7 @@ module LocalCacheBehavior
     key = SecureRandom.uuid
     @cache.with_local_cache do
       assert @cache.write(key, false)
-      assert_equal false, @cache.read(key)
+      assert_false @cache.read(key)
     end
   end
 

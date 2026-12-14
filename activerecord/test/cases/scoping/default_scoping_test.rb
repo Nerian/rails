@@ -10,7 +10,6 @@ require "models/cat"
 require "models/mentor"
 require "concurrent/atomic/cyclic_barrier"
 require "active_support/testing/ractors_assertions"
-require "active_support/core_ext/object/with"
 
 class DefaultScopingTest < ActiveRecord::TestCase
   include ActiveSupport::Testing::RactorsAssertions
@@ -526,14 +525,14 @@ class DefaultScopingTest < ActiveRecord::TestCase
     expected = Developer.all.collect(&:name)
     received = Developer.eager_load(:projects).select(:id).unscope(:eager_load, :select)
     assert_equal expected, received.collect(&:name)
-    assert_equal false, received.first.projects.loaded?
+    assert_false received.first.projects.loaded?
   end
 
   def test_unscope_preloads
     expected = Developer.all.collect(&:name)
     received = Developer.preload(:projects).select(:id).unscope(:preload, :select)
     assert_equal expected, received.collect(&:name)
-    assert_equal false, received.first.projects.loaded?
+    assert_false received.first.projects.loaded?
   end
 
   def test_unscope_having

@@ -413,6 +413,15 @@ module ActiveRecord
   self.raise_on_missing_required_finder_order_columns = false
 
   ##
+  # :singleton-method: association_scope_keeps_owner_conditions
+  # Specifies whether an association always applies the conditions tying the
+  # records to the owner (the key and the polymorphic type of +as:+), even
+  # when its scope removes or replaces them with +unscope+ or +rewhere+.
+  # When false, the scope can remove them, which is deprecated.
+  singleton_class.attr_accessor :association_scope_keeps_owner_conditions
+  self.association_scope_keeps_owner_conditions = false
+
+  ##
   # :singleton-method: shuffle_unordered_selects
   # Shuffles the rows of every `SELECT` Active Record generates that has no
   # +ORDER BY+ clause.
@@ -503,7 +512,8 @@ module ActiveRecord
   # If the value is :schema_search_path (the default), any schemas listed in
   # schema_search_path are dumped. Use :all to dump all schemas regardless
   # of schema_search_path, or a string of comma separated schemas for a
-  # custom list.
+  # custom list. PostgreSQL extensions, and the schemas they are dumped with
+  # other than public and system schemas, are dumped regardless of this setting.
   singleton_class.attr_accessor :dump_schemas
   self.dump_schemas = :schema_search_path
 

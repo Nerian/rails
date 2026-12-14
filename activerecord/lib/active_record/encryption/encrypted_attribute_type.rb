@@ -13,7 +13,7 @@ module ActiveRecord
       attr_reader :scheme, :cast_type
 
       delegate :key_provider, :downcase?, :deterministic?, :previous_schemes, :with_context, :fixed?, to: :scheme
-      delegate :accessor, :type, to: :cast_type
+      delegate :accessor, :type, :freezable?, to: :cast_type
 
       # #### Options
       #
@@ -30,6 +30,14 @@ module ActiveRecord
 
       def cast(value)
         cast_type.cast(value)
+      end
+
+      def with_cast_type(cast_type) # :nodoc:
+        self.class.new(scheme: scheme, cast_type: cast_type, previous_type: previous_type?, default: @default)
+      end
+
+      def value_for_enum_predicate(attribute) # :nodoc:
+        cast_type.serialize(attribute.value)
       end
 
       def deserialize(value)
@@ -187,7 +195,10 @@ module ActiveRecord
 
         def database_type_to_text(value)
           if value && cast_type.binary?
-            binary_cast_type = cast_type.serialized? ? cast_type.subtype : cast_type
+            # The bytes come straight from the column, so they skip decorators
+            # like +serialize+ and +enum+ that map them to another value.
+            binary_cast_type = cast_type
+            binary_cast_type = binary_cast_type.subtype while binary_cast_type.respond_to?(:subtype)
             binary_cast_type.deserialize(value)
           else
             value

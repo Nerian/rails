@@ -184,6 +184,7 @@ module ActiveModel
       # end
       #
       # person = Person.new
+      # person.name = 'Gem'
       # person.name                         # => 'Gem'
       # person.reset_name_to_default!
       # person.name                         # => 'Default Name'
@@ -222,15 +223,10 @@ module ActiveModel
       def alias_attribute(new_name, old_name)
         old_name = -old_name.to_s
         new_name = -new_name.to_s
-        self.attribute_aliases = attribute_aliases.merge(new_name => old_name).freeze
+        ActiveSupport::ClassAttribute.update(self, :attribute_aliases) do |aliases, klass|
+          next aliases if klass != self && aliases.key?(new_name)
 
-        # Pass the new alias down to subclasses that hold their own copy,
-        # unless a subclass already has an alias with that name.
-        descendants.each do |subclass|
-          next if subclass.attribute_aliases.equal?(subclass.superclass.attribute_aliases)
-          next if subclass.attribute_aliases.key?(new_name)
-
-          subclass.attribute_aliases = subclass.attribute_aliases.merge(new_name => old_name).freeze
+          aliases.merge(new_name => old_name).freeze
         end
 
         record_alias_by_attribute_name(old_name, new_name)
@@ -263,12 +259,12 @@ module ActiveModel
 
       # Is `new_name` an alias?
       def attribute_alias?(new_name)
-        attribute_aliases.key?(new_name.is_a?(Symbol) ? new_name.name : new_name.to_s)
+        attribute_aliases.key?(new_name.to_s)
       end
 
       # Returns the original name for the alias `name`
       def attribute_alias(name)
-        attribute_aliases[name.is_a?(Symbol) ? name.name : name.to_s]
+        attribute_aliases[name.to_s]
       end
 
       # Declares the attributes that should be prefixed and suffixed by
@@ -602,7 +598,7 @@ module ActiveModel
         # but found among all methods. Which means that the given method is private.
         false
       else
-        !matched_attribute_method(method.is_a?(Symbol) ? method.name : method.to_s).nil?
+        !matched_attribute_method(method.to_s).nil?
       end
     end
 

@@ -136,7 +136,7 @@ module ActiveRecord
       expected = Post.where("id = 1 or id = 2").to_a
       p = Post.where("id = 1")
       p.load
-      assert_equal true, p.loaded?
+      assert_true p.loaded?
       assert_equal_unordered expected, p.or(Post.where("id = 2")).to_a
     end
 
@@ -160,6 +160,14 @@ module ActiveRecord
       author = Author.first
       assert_nothing_raised do
         author.top_posts.or(author.other_top_posts)
+      end
+    end
+
+    def test_or_does_not_load_association_relation_in_from
+      relation = Post.unscoped.from(Author.first.posts.select(Post.arel_table[Arel.star]), "posts")
+
+      assert_no_queries do
+        relation.where(id: 1).or(relation.where(id: 2))
       end
     end
 

@@ -15,8 +15,8 @@ module Rails
       include AppName
       include BundleHelper
 
-      NODE_LTS_VERSION = "22.21.1"
-      BUN_VERSION = "1.0.1"
+      NODE_LTS_VERSION = "26.13.1"
+      BUN_VERSION = "1.4.5"
 
       JAVASCRIPT_OPTIONS = %w( importmap bun webpack esbuild rollup ).freeze
       CSS_OPTIONS = %w( tailwind bootstrap bulma postcss sass ).freeze
@@ -617,7 +617,7 @@ module Rails
 
       def dockerfile_build_packages
         # start with the essentials
-        packages = %w(build-essential git pkg-config libyaml-dev)
+        packages = %w(gcc g++ make git pkg-config libyaml-dev)
 
         # add database support
         packages << database.build_package unless skip_active_record?
@@ -636,9 +636,6 @@ module Rails
 
       def ci_packages
         dockerfile_build_packages - [
-          # GitHub Actions doesn't have build-essential,
-          # but it's a meta-packages and all its dependencies are already installed.
-          "build-essential",
           "git",
           "pkg-config",
           "libyaml-dev",
@@ -750,10 +747,29 @@ module Rails
       def run_solid
         return if skip_solid? || !bundle_install?
 
-        commands = "solid_cache:install solid_queue:install"
-        commands += " solid_cable:install" unless skip_action_cable?
+        # A template can remove some of the Solid gems from the Gemfile, and
+        # the installer of a missing gem would abort the whole command.
+        dependencies = gemfile_dependencies
 
-        rails_command commands
+        commands = []
+        commands << "solid_cache:install" if dependencies.include?("solid_cache")
+        commands << "solid_queue:install" if dependencies.include?("solid_queue")
+        commands << "solid_cable:install" if !skip_action_cable? && dependencies.include?("solid_cable")
+
+        rails_command commands.join(" ") unless commands.empty?
+      end
+
+      def gemfile_dependencies
+        in_root do
+          if File.exist?("Gemfile.lock")
+            require "bundler"
+            Bundler::LockfileParser.new(File.read("Gemfile.lock")).dependencies.keys
+          elsif File.exist?("Gemfile")
+            File.read("Gemfile").scan(/^\s*gem(?:\s+|\s*\(\s*)["']([^"']+)["']/).flatten
+          else
+            []
+          end
+        end
       end
 
       def add_bundler_platforms

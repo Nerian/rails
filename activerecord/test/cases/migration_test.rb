@@ -4,7 +4,6 @@ require "cases/helper"
 require "cases/migration/helper"
 require "bigdecimal/util"
 require "concurrent/atomic/count_down_latch"
-require "active_support/core_ext/object/with"
 
 require "models/person"
 require "models/topic"
@@ -109,14 +108,14 @@ class MigrationTest < ActiveRecord::TestCase
     migrator.up
 
     assert_equal 3, migrator.current_version
-    assert_equal false, migrator.needs_migration?
+    assert_false migrator.needs_migration?
 
     migrator.down
     assert_equal 0, migrator.current_version
-    assert_equal true, migrator.needs_migration?
+    assert_true migrator.needs_migration?
 
     @schema_migration.create_version(3)
-    assert_equal true, migrator.needs_migration?
+    assert_true migrator.needs_migration?
   end
 
   def test_migration_version_matches_component_version
@@ -129,14 +128,14 @@ class MigrationTest < ActiveRecord::TestCase
 
     migrator.up
     assert_equal 3, migrator.current_version
-    assert_equal false, migrator.needs_migration?
+    assert_false migrator.needs_migration?
 
     migrator.down
     assert_equal 0, migrator.current_version
-    assert_equal true, migrator.needs_migration?
+    assert_true migrator.needs_migration?
 
     @schema_migration.create_version(3)
-    assert_equal true, migrator.needs_migration?
+    assert_true migrator.needs_migration?
   end
 
   def test_name_collision_across_dbs
@@ -153,7 +152,7 @@ class MigrationTest < ActiveRecord::TestCase
     migrations_path = MIGRATIONS_ROOT + "/valid"
     migrator = ActiveRecord::MigrationContext.new(migrations_path, @schema_migration, @internal_metadata)
 
-    assert_equal true, migrator.needs_migration?
+    assert_true migrator.needs_migration?
   ensure
     @schema_migration.create_table
   end
@@ -1551,7 +1550,7 @@ if ActiveRecord::Base.lease_connection.supports_bulk_alter?
 
       assert_equal "NONAME", column(:name).default
       assert_equal :datetime, column(:birthdate).type
-      assert_equal false, column(:age).null
+      assert_false column(:age).null
     end
 
     if supports_text_column_with_default?

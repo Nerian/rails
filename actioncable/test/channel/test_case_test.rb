@@ -281,6 +281,13 @@ class BroadcastsTestChannel < ActionCable::Channel::Base
 
     broadcast_to user, text: data["message"]
   end
+
+  def broadcast_through_connection(data)
+    connection.broadcast(
+      "broadcast_#{params[:id]}",
+      { text: data["message"], user_id: user_id }
+    )
+  end
 end
 
 class BroadcastsTestChannelTest < ActionCable::Channel::TestCase
@@ -301,6 +308,12 @@ class BroadcastsTestChannelTest < ActionCable::Channel::TestCase
     end
   end
 
+  def test_broadcast_through_connection
+    assert_broadcast_on("broadcast_5", user_id: 2017, text: "SOS") do
+      perform :broadcast_through_connection, message: "SOS"
+    end
+  end
+
   def test_broadcast_to_object
     user = User.new(2017)
 
@@ -315,6 +328,16 @@ class BroadcastsTestChannelTest < ActionCable::Channel::TestCase
     assert_broadcast_on(user, text: "SOS") do
       perform :broadcast_to_user, message: "SOS"
     end
+  end
+
+  def test_capture_broadcasts_to_object
+    user = User.new(2017)
+
+    messages = capture_broadcasts(user) do
+      perform :broadcast_to_user, message: "SOS"
+    end
+
+    assert_equal [{ "text" => "SOS" }], messages
   end
 end
 

@@ -73,10 +73,10 @@ class IndexedRowTest < ActiveModel::TestCase
   end
 
   test "#key?" do
-    assert_equal true, @row.key?("first_name")
-    assert_equal true, @row.key?("last_name")
-    assert_equal true, @row.key?("age")
-    assert_equal false, @row.key?("missing")
+    assert_true @row.key?("first_name")
+    assert_true @row.key?("last_name")
+    assert_true @row.key?("age")
+    assert_false @row.key?("missing")
   end
 
   test "#fetch" do
@@ -89,6 +89,21 @@ class IndexedRowTest < ActiveModel::TestCase
 
   test "#to_h" do
     assert_equal @hash, @row.to_h
+  end
+
+  test "#each_pair" do
+    pairs = []
+    assert_same @row, @row.each_pair { |column, value| pairs << [column, value] }
+    assert_equal @hash.to_a, pairs
+    assert_equal @hash.to_a, @row.each_pair.to_a
+  end
+
+  test "#each_pair skips unset slots and slots past the end of the row" do
+    values = ActiveModel::IndexedRow.unset_row(2)
+    values[0] = 1
+    row = ActiveModel::IndexedRow.new({ "id" => 0, "name" => 1, "age" => 2 }, values.freeze)
+
+    assert_equal [["id", 1]], row.each_pair.to_a
   end
 end
 
@@ -128,7 +143,7 @@ class EmptyMutableIndexedRowTest < ActiveModel::TestCase
 
     indexes = @row.indexes
     @row["missing"] = true
-    assert_equal true, @row["missing"]
+    assert_true @row["missing"]
     assert_equal 3, @row.indexes["missing"]
     assert_not_same indexes, @row.indexes
     assert_not indexes.key?("missing"), "shared indexes should not be modified"
@@ -181,7 +196,7 @@ class EmptyMutableIndexedRowTest < ActiveModel::TestCase
 
     assert_raises(KeyError) { row.fetch("id") }
     assert_equal(4, row.fetch("id") { 4 })
-    assert_equal false, row.key?("id")
+    assert_false row.key?("id")
     assert_equal [], row.keys
     assert_equal 0, row.size
 
@@ -221,7 +236,7 @@ class EmptyMutableIndexedRowTest < ActiveModel::TestCase
     assert_equal [nil], row.values
 
     row["id"] = false
-    assert_equal false, row.fetch("id")
+    assert_false row.fetch("id")
     assert_equal 1, row.size
     assert_equal({ "id" => false }, row.to_h)
 

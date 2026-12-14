@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "active_support/core_ext/object/with"
-
 module CacheStoreFormatVersionBehavior
   extend ActiveSupport::Concern
 
@@ -67,7 +65,7 @@ module CacheStoreFormatVersionBehavior
 
         self.class.send(:remove_const, :RemovedConstant)
         assert_nil @store.read(key)
-        assert_equal false, @store.exist?(key)
+        assert_false @store.exist?(key)
       ensure
         self.class.send(:remove_const, :RemovedConstant) rescue nil
       end

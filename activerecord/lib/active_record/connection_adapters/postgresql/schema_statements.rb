@@ -517,8 +517,8 @@ module ActiveRecord
         end
 
         # Renames a table.
-        # Also renames a table's primary key sequence if the sequence name exists and
-        # matches the Active Record default.
+        # Also renames a table's primary key index and sequence if their names exist and
+        # match the defaults.
         #
         # Example:
         #
@@ -530,24 +530,34 @@ module ActiveRecord
           clear_cache!
           schema_cache.clear_data_source_cache!(table_name.to_s)
           schema_cache.clear_data_source_cache!(new_name.to_s)
-          execute "ALTER TABLE #{quote_table_name(table_name)} RENAME TO #{quote_table_name(new_name)}"
-          pk, seq = pk_and_sequence_for(new_name)
-          if pk
-            # PostgreSQL automatically creates an index for PRIMARY KEY with name consisting of
-            # truncated table name and "_pkey" suffix fitting into max_identifier_length number of characters.
-            max_pkey_prefix = max_identifier_length - "_pkey".size
-            idx = "#{table_name[0, max_pkey_prefix]}_pkey"
-            new_idx = "#{new_name[0, max_pkey_prefix]}_pkey"
-            execute "ALTER INDEX #{quote_table_name(idx)} RENAME TO #{quote_table_name(new_idx)}"
 
+          # PostgreSQL automatically creates an index for PRIMARY KEY with name consisting of
+          # truncated table name and "_pkey" suffix fitting into max_identifier_length number of characters.
+          max_pkey_prefix = max_identifier_length - "_pkey".size
+          idx = "#{bare_table_name(table_name)[0, max_pkey_prefix]}_pkey"
+          new_idx = "#{new_name[0, max_pkey_prefix]}_pkey"
+          pkey_schema = query_value(<<~SQL) if idx != new_idx
+            SELECT connamespace::regnamespace::text
+            FROM pg_constraint
+            WHERE conrelid = to_regclass(#{quote(quote_table_name(table_name))})
+              AND contype = 'p'
+              AND conname = #{quote(idx)}
+          SQL
+
+          # pk_and_sequence_for fails the current transaction when the table does not exist.
+          pk, seq = pk_and_sequence_for(table_name) if query_value("SELECT to_regclass(#{quote(quote_table_name(table_name))})")
+          if seq
             # PostgreSQL automatically creates a sequence for PRIMARY KEY with name consisting of
             # truncated table name and "#{primary_key}_seq" suffix fitting into max_identifier_length number of characters.
             max_seq_prefix = max_identifier_length - "_#{pk}_seq".size
-            if seq && seq.identifier == "#{table_name[0, max_seq_prefix]}_#{pk}_seq"
+            if seq.identifier == "#{table_name[0, max_seq_prefix]}_#{pk}_seq"
               new_seq = "#{new_name[0, max_seq_prefix]}_#{pk}_seq"
-              execute "ALTER TABLE #{seq.quoted} RENAME TO #{quote_table_name(new_seq)}"
             end
           end
+
+          execute "ALTER TABLE #{quote_table_name(table_name)} RENAME TO #{quote_table_name(new_name)}"
+          execute "ALTER TABLE #{pkey_schema}.#{quote_table_name(new_name)} RENAME CONSTRAINT #{quote_column_name(idx)} TO #{quote_column_name(new_idx)}" if pkey_schema
+          execute "ALTER TABLE #{seq.quoted} RENAME TO #{quote_table_name(new_seq)}" if new_seq && new_seq != seq.identifier
           rename_table_indexes(table_name, new_name, **options)
         end
 
@@ -656,6 +666,14 @@ module ActiveRecord
 
           if options.key?(:enforced) && !supports_enforced_foreign_keys?
             raise ArgumentError, "NOT ENFORCED foreign key constraints require PostgreSQL 18.4+ (got #{database_version})"
+          end
+
+          super
+        end
+
+        def check_constraint_options(table_name, expression, options) # :nodoc:
+          if options.key?(:enforced) && !supports_enforced_check_constraints?
+            raise ArgumentError, "NOT ENFORCED check constraints require PostgreSQL 18+ (got #{database_version})"
           end
 
           super
@@ -828,6 +846,8 @@ module ActiveRecord
         # to provide this in a migration's `change` method so it can be reverted.
         # In that case, `column_name` will be used by #add_unique_constraint.
         def remove_unique_constraint(table_name, column_name = nil, **options)
+          options[:name] ||= unique_constraint_name(table_name, column: column_name, **options)
+
           at = build_alter_table_definition(table_name)
           at.remove_unique_constraint(column_name, **options)
 
@@ -1000,6 +1020,46 @@ module ActiveRecord
           execute "ALTER TABLE #{quote_table_name(from_table)} ALTER CONSTRAINT #{quote_column_name(fk_name)} #{enforced ? 'ENFORCED' : 'NOT ENFORCED'}"
         end
 
+        # Changes an existing check constraint on a table.
+        #
+        # The `enforced` option toggles whether PostgreSQL checks the constraint when rows
+        # are inserted or updated. Requires PostgreSQL 19+.
+        #
+        # Changing a constraint to `ENFORCED` checks all existing rows, and the constraint
+        # becomes validated. Changing it to `NOT ENFORCED` makes it not validated.
+        #
+        # Like `validate_check_constraint`, this is a runtime helper rather than a migration
+        # command: it is not registered as reversible, so use it from application code
+        # or explicit `up`/`down` methods. Accepted options are `:enforced` plus
+        # identifying keys (`:name`, `:expression`).
+        #
+        # Changes the check constraint named `price_check` on the `products` table to NOT ENFORCED.
+        #
+        # ```
+        # change_check_constraint :products, name: "price_check", enforced: false
+        # ```
+        #
+        # Changes it back to ENFORCED.
+        #
+        # ```
+        # change_check_constraint :products, name: "price_check", enforced: true
+        # ```
+        #
+        def change_check_constraint(table_name, **options)
+          unless supports_altering_enforced_check_constraints?
+            raise ArgumentError, "change_check_constraint requires PostgreSQL 19+ (got #{database_version})"
+          end
+
+          unless options.key?(:enforced)
+            raise ArgumentError, "change_check_constraint requires at least one option (e.g. enforced:)"
+          end
+
+          enforced = options[:enforced]
+          chk_name = check_constraint_for!(table_name, **options.slice(:name, :expression)).name
+
+          execute "ALTER TABLE #{quote_table_name(table_name)} ALTER CONSTRAINT #{quote_column_name(chk_name)} #{enforced ? 'ENFORCED' : 'NOT ENFORCED'}"
+        end
+
         # Validates the given check constraint.
         #
         # ```
@@ -1025,13 +1085,8 @@ module ActiveRecord
           super
         end
 
-        def quoted_include_columns_for_index(column_names) # :nodoc:
-          return quote_column_name(column_names) if column_names.is_a?(Symbol)
-
-          quoted_columns = column_names.each_with_object({}) do |name, result|
-            result[name.to_sym] = quote_column_name(name).dup
-          end
-          add_options_for_index_columns(quoted_columns).values.join(", ")
+        def create_index_definition(table_name, name, unique, columns, **options) # :nodoc:
+          PostgreSQL::IndexDefinition.new(table_name, name, unique, columns, **options)
         end
 
         def schema_creation  # :nodoc:
@@ -1058,19 +1113,31 @@ module ActiveRecord
 
           def fetch_indexes(tables)
             fetch_by_schema(tables) do |schema, group|
+              key_count = supports_index_include? ? "d.indnkeyatts" : "d.indnatts"
+              nulls_not_distinct = supports_nulls_not_distinct? ? "d.indnullsnotdistinct" : "false"
+
+              # Each part of the index is read from the catalogs rather than parsed out
+              # of pg_get_indexdef, whose expressions and predicate can contain anything.
+              #
               # t.relname comes last so #build_indexes can keep reading columns by position.
               rows = query_rows(<<~SQL)
                 #{resolved_tables(schema, group)}
-                SELECT distinct i.relname, d.indisunique, d.indkey, pg_get_indexdef(d.indexrelid),
+                SELECT distinct i.relname, d.indisunique, d.indoption, pg_get_indexdef(d.indexrelid),
                                 pg_catalog.obj_description(i.oid, 'pg_class') AS comment, d.indisvalid,
-                                ARRAY(
-                                  SELECT pg_get_indexdef(d.indexrelid, k + 1, true)
-                                  FROM generate_subscripts(d.indkey, 1) AS k
-                                  ORDER BY k
-                                ) AS columns, t.relname
+                                #{key_count}, #{nulls_not_distinct}, am.amname,
+                                pg_get_expr(d.indpred, d.indrelid), i.reloptions IS NOT NULL,
+                                c.columns, c.definitions, c.collated, t.relname
                 FROM tables t
                 INNER JOIN pg_index d ON t.oid = d.indrelid
                 INNER JOIN pg_class i ON d.indexrelid = i.oid
+                INNER JOIN pg_am am ON i.relam = am.oid
+                CROSS JOIN LATERAL (
+                  SELECT array_agg(a.attname ORDER BY k) AS columns,
+                         array_agg(pg_get_indexdef(d.indexrelid, k, false) ORDER BY k) AS definitions,
+                         array_agg(d.indcollation[k - 1] <> 0 AND d.indcollation[k - 1] IS DISTINCT FROM a.attcollation ORDER BY k) AS collated
+                  FROM generate_series(1, d.indnatts) AS k
+                  LEFT JOIN pg_attribute a ON a.attrelid = d.indrelid AND a.attnum = d.indkey[k - 1] AND d.indkey[k - 1] <> 0
+                ) c
                 WHERE i.relkind IN ('i', 'I')
                   AND d.indisprimary = 'f'
                 ORDER BY i.relname
@@ -1142,38 +1209,48 @@ module ActiveRecord
             result.map do |row|
               index_name = row[0]
               unique = row[1]
-              indkey = row[2].split(" ").map(&:to_i)
+              indoption = row[2].split(" ").map(&:to_i)
               inddef = row[3]
               comment = row[4]
               valid = row[5]
-              columns = decode_string_array(row[6]).map { |c| Utils.unquote_identifier(c.strip.gsub('""', '"')) }
-
-              using, expressions, include, nulls_not_distinct, where = inddef.scan(/ USING (\w+?) \((.+?)\)(?: INCLUDE \((.+?)\))?( NULLS NOT DISTINCT)?(?: WHERE (.+))?\z/m).flatten
+              key_count = row[6].to_i
+              nulls_not_distinct = row[7]
+              using = row[8]
+              where = row[9]
+              storage_parameters = index_storage_parameters(inddef, where) if row[10]
+              key_columns = decode_string_array(row[11])
+              include_columns = key_columns.slice!(key_count..)
+              include_definitions = decode_string_array(row[12]).drop(key_count)
+              collated = decode_string_array(row[13])
+              key_definition = index_key_definition(inddef, using, where, storage_parameters, nulls_not_distinct, include_definitions)
 
               orders = {}
               opclasses = {}
-              include_columns = include ? include.split(",").map { |c| Utils.unquote_identifier(c.strip.gsub('""', '"')) } : []
 
-              if indkey.include?(0)
-                columns = expressions
-              else
-                # prevent INCLUDE columns from being matched
-                columns.reject! { |c| include_columns.include?(c) }
+              # An expression, or a collation the index options cannot express,
+              # keeps the SQL of the key list.
+              if key_columns.all? && collated.none?("t")
+                columns = key_columns
+                columns.each_with_index do |column, i|
+                  desc = indoption[i] & 1 != 0
+                  nulls_first = indoption[i] & 2 != 0
 
-                # add info on sort order (only desc order is explicitly specified, asc is the default)
-                # and non-default opclasses
-                expressions.scan(/(?<column>\w+)"?\s?(?<opclass>(?:\w+\.)?\w+_ops(_\w+)?)?\s?(?<desc>DESC)?\s?(?<nulls>NULLS (?:FIRST|LAST))?/).each do |column, opclass, desc, nulls|
-                  opclasses[column] = opclass.split(".").last.to_sym if opclass
-
-                  if nulls
-                    orders[column] = [desc, nulls].compact.join(" ")
-                  else
-                    orders[column] = :desc if desc
+                  if desc
+                    orders[column] = nulls_first ? :desc : "DESC NULLS LAST"
+                  elsif nulls_first
+                    orders[column] = "NULLS FIRST"
                   end
                 end
+
+                # add info on non-default opclasses
+                key_definition.scan(/(?<column>\w+)"?\s?(?<opclass>(?:\w+\.)?\w+_ops(_\w+)?)?\s?(?<desc>DESC)?\s?(?<nulls>NULLS (?:FIRST|LAST))?/).each do |column, opclass|
+                  opclasses[column] = opclass.split(".").last.to_sym if opclass
+                end
+              else
+                columns = key_definition
               end
 
-              IndexDefinition.new(
+              PostgreSQL::IndexDefinition.new(
                 table_name,
                 index_name,
                 unique,
@@ -1183,11 +1260,35 @@ module ActiveRecord
                 where: where,
                 using: using.to_sym,
                 include: include_columns.presence,
-                nulls_not_distinct: nulls_not_distinct.present?,
+                nulls_not_distinct: nulls_not_distinct,
+                storage_parameters: storage_parameters,
                 comment: comment.presence,
                 valid: valid
               )
             end
+          end
+
+          # Cuts the storage parameters out of a pg_get_indexdef result, as
+          # PostgreSQL prints them. Only a WHERE clause can follow the WITH clause,
+          # so once it is removed, the last " WITH (" starts the storage parameters.
+          def index_storage_parameters(inddef, where)
+            inddef = inddef.delete_suffix(" WHERE #{where}") if where
+            inddef[(inddef.rindex(" WITH (") + " WITH (".size)...-1]
+          end
+
+          # Cuts the key list out of a pg_get_indexdef result by removing the
+          # clauses that follow it, which are known exactly from the catalogs:
+          #
+          #   CREATE INDEX ... USING am (<key list>) [INCLUDE (...)]
+          #     [NULLS NOT DISTINCT] [WITH (...)] [WHERE ...]
+          def index_key_definition(inddef, using, where, storage_parameters, nulls_not_distinct, include_definitions)
+            inddef = inddef.delete_suffix(" WHERE #{where}") if where
+            inddef = inddef.delete_suffix(" WITH (#{storage_parameters})") if storage_parameters
+            inddef = inddef.delete_suffix(" NULLS NOT DISTINCT") if nulls_not_distinct
+            inddef = inddef.delete_suffix(" INCLUDE (#{include_definitions.join(", ")})") if include_definitions.any?
+
+            head = " USING #{using} ("
+            inddef[(inddef.index(head) + head.size)...-1]
           end
 
           def fetch_foreign_keys(tables)
@@ -1246,9 +1347,11 @@ module ActiveRecord
 
           def fetch_check_constraints(tables)
             fetch_by_schema(tables) do |schema, group|
+              conenforced_column = supports_enforced_check_constraints? ? ", c.conenforced AS enforced" : ""
+
               rows = query_all(<<~SQL)
                 #{resolved_tables(schema, group)}
-                SELECT t.relname AS table_name, conname, pg_get_constraintdef(c.oid, true) AS constraintdef, c.convalidated AS valid
+                SELECT t.relname AS table_name, conname, pg_get_constraintdef(c.oid, true) AS constraintdef, c.convalidated AS valid#{conenforced_column}
                 FROM pg_constraint c
                 JOIN tables t ON c.conrelid = t.oid
                 WHERE c.contype = 'c'
@@ -1265,6 +1368,7 @@ module ActiveRecord
                 name: row["conname"],
                 validate: row["valid"]
               }
+              options[:enforced] = row["enforced"] if supports_enforced_check_constraints?
               expression = row["constraintdef"][/CHECK \((.+)\)/m, 1]
 
               CheckConstraintDefinition.new(table_name, expression, options)
@@ -1342,6 +1446,10 @@ module ActiveRecord
 
               UniqueConstraintDefinition.new(table_name, columns, options)
             end
+          end
+
+          def valid_primary_key_options
+            super + [:identity]
           end
 
           def create_table_definition(name, **options)
@@ -1433,6 +1541,14 @@ module ActiveRecord
           def reference_name_for_table(table_name)
             _schema, table_name = extract_schema_qualified_name(table_name.to_s)
             table_name.singularize
+          end
+
+          def index_definition_options(options)
+            super.merge!(
+              opclasses: options[:opclass] || {},
+              include: options[:include],
+              nulls_not_distinct: options[:nulls_not_distinct],
+            )
           end
 
           def add_index_opclass(quoted_columns, **options)

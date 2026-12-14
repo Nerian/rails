@@ -1,3 +1,59 @@
+*   Introduce `label_text` form helper
+
+    Generate the text-only label contents for a field:
+
+    ```ruby
+    # Helper method
+    label_text :article, :title # => "Title"
+
+    # FormBuilder method
+    fields model: @article do |form|
+      form.label :title         # => "<label for=\"article_title\">Title</label>"
+      form.label_text :title    # => "Title"
+    end
+    ```
+
+    `label` with `value: false` now looks up its translation under the
+    `false` key, the way `value: true` already did.
+
+    *Sean Doyle*
+
+*   Fix `token_list` and `class_names` raising `ArgumentError` on values whose
+    HTML character references decode to invalid UTF-8.
+
+    A value that holds a character reference to a surrogate code point, such as
+    `&#xD800;`, was unescaped into an invalid byte sequence, and `token_list`
+    then raised while splitting the value into tokens. Such a value is now kept
+    as given and escaped on output, the same as `tag`'s `class` attribute
+    already does.
+
+    *Gannon McGibbon*
+
+*   Fix threads and fibers started during a request changing the locale of the request.
+
+    With i18n 1.15 and later, they inherit a copy of `ActionView::I18nProxy`,
+    which still wrote locale changes into the request's I18n config and lookup context.
+
+    *M Ibtehaj Nasar*
+
+*   Fix the `:ruby` render tracker skipping `render` calls that pass an option
+    it doesn't recognize, like `cached:`, `locale:`, `variants:`, or `handlers:`,
+    or that pass a double splat or a key that isn't a symbol.
+
+    A `cache` block around such a call didn't change its digest when the
+    rendered partial changed, so it kept serving the old fragment.
+
+    *Jose Farias*
+
+*   Fix an unused block warning when the default value of a strict local uses
+    the safe navigation operator.
+
+    *Shu Masuda*
+
+*   Support `Set` values in class attributes and token lists.
+
+    *Alexander Senko*
+
 *   Implement `button_to` in terms of `form_tag`.
 
     Forms rendered by `button_to` include `[accept-charset="UTF-8"]` and

@@ -63,7 +63,9 @@ module Arel # :nodoc: all
       case locking
       when true
         locking = FOR_UPDATE
-      when Arel::Nodes::SqlLiteral
+      when Arel::Nodes::SqlLiteral, Symbol
+        # Symbols are lock strengths (:update, :share, ...) resolved by the
+        # database-specific visitor when the SQL is generated.
       when String
         locking = Arel.sql locking
       end
@@ -175,11 +177,11 @@ module Arel # :nodoc: all
       self
     end
 
-    def distinct_on(value)
-      if value
-        @ctx.set_quantifier = Arel::Nodes::DistinctOn.new(value)
+    def distinct_on(*columns)
+      @ctx.set_quantifier = if columns.compact_blank.empty? # For backwards compatibility
+        nil
       else
-        @ctx.set_quantifier = nil
+        Arel::Nodes::DistinctOn.new columns
       end
       self
     end

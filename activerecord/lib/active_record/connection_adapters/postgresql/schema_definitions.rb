@@ -237,6 +237,47 @@ module ActiveRecord
         end
       end
 
+      # Active Record PostgreSQL Adapter \Index Definition
+      # ==================================================
+      class IndexDefinition < ActiveRecord::ConnectionAdapters::IndexDefinition # :nodoc:
+        attr_reader :opclasses, :include, :nulls_not_distinct, :storage_parameters
+
+        def initialize(*args, opclasses: {}, include: nil, nulls_not_distinct: nil, storage_parameters: nil, **kwargs)
+          super(*args, **kwargs)
+          @opclasses = concise_options(opclasses)
+          @include = include
+          @nulls_not_distinct = nulls_not_distinct
+          @storage_parameters = storage_parameters
+        end
+
+        def column_options
+          super.merge!(opclass: opclasses)
+        end
+
+        def defined_for?(columns = nil, include: nil, nulls_not_distinct: nil, **options)
+          super(columns, **options) &&
+            (include.nil? || Array(self.include) == Array(include).map(&:to_s)) &&
+            (nulls_not_distinct.nil? || self.nulls_not_distinct == nulls_not_distinct)
+        end
+
+        def as_schema_json
+          json = super
+          json["opclasses"] = @opclasses.presence
+          json["include"] = @include
+          json["nulls_not_distinct"] = @nulls_not_distinct
+          json["storage_parameters"] = @storage_parameters
+          json
+        end
+
+        def init_from_schema_json(coder, references)
+          super
+          @opclasses = symbolize_concise_options(coder["opclasses"])
+          @include = coder["include"]
+          @nulls_not_distinct = coder["nulls_not_distinct"]
+          @storage_parameters = coder["storage_parameters"]
+        end
+      end
+
       ValidateConstraint = Data.define(:name) # :nodoc:
       AddExclusionConstraint = Data.define(:exclusion_constraint) # :nodoc:
       AddUniqueConstraint = Data.define(:unique_constraint) # :nodoc:
@@ -277,6 +318,14 @@ module ActiveRecord
           case type
           when :virtual
             type = options[:type]
+          when :primary_key
+            type = :bigint
+            options = options.except(:limit, :precision)
+            options[:primary_key] = true
+          end
+
+          unless [true, false, nil].include?(options[:identity])
+            raise ArgumentError, "The :identity option must be true or false, got #{options[:identity].inspect}"
           end
 
           super
@@ -284,7 +333,7 @@ module ActiveRecord
 
         private
           def valid_column_definition_options
-            super + [:array, :using, :cast_as, :as, :type, :enum_type, :stored]
+            super + [:array, :using, :cast_as, :as, :type, :enum_type, :stored, :identity]
           end
 
           def aliased_types(name, fallback)
@@ -292,11 +341,11 @@ module ActiveRecord
           end
 
           def integer_like_primary_key_type(type, options)
-            if type == :bigint || options[:limit] == 8
-              :bigserial
-            else
-              :serial
+            unless options[:identity] == false
+              options[:identity] = true
             end
+
+            type
           end
       end
 
@@ -418,6 +467,10 @@ module ActiveRecord
         end
 
         def change_column(column_name, type, **options)
+          if options.key?(:identity)
+            raise ArgumentError, "change_column does not support the :identity option"
+          end
+
           cd = @td.new_column_definition(column_name, type, **options)
           @operations << ChangeColumnDefinition.new(cd, column_name)
           defer_comment(column_name, options[:comment]) if options.key?(:comment)
@@ -442,7 +495,7 @@ module ActiveRecord
         end
 
         def remove_exclusion_constraint(expression = nil, **options)
-          drop_constraint(@td.conn.send(:exclusion_constraint_for!, name, expression: expression, **options).name)
+          drop_constraint(@td.conn.send(:exclusion_constraint_for!, name, expression: expression, **options.slice(:name)).name)
         end
 
         def add_unique_constraint(column_name = nil, **options)

@@ -5,6 +5,13 @@ require "arel/nodes/sql_literal"
 module Arel # :nodoc: all
   module Visitors
     class MySQL < Arel::Visitors::ToSql
+      # LOCK IN SHARE MODE rather than FOR SHARE: identical semantics on
+      # MySQL 8.0+, and it also works on MySQL 5.7 and MariaDB.
+      LOCK_CLAUSES = {
+        update: "FOR UPDATE",
+        share: "LOCK IN SHARE MODE",
+      }.freeze
+
       DUAL = Nodes::SqlLiteral.new("DUAL", retryable: true).freeze
 
       private
@@ -26,6 +33,13 @@ module Arel # :nodoc: all
         def visit_Arel_Nodes_SelectStatement(o, collector)
           if o.offset && !o.limit
             o.limit = Arel::Nodes::Limit.new(18446744073709551615)
+          end
+          super
+        end
+
+        def emulate_distinct_on(o)
+          unless @connection.supports_window_functions?
+            raise NotImplementedError, "DISTINCT ON requires window functions, which this version of MySQL does not support"
           end
           super
         end

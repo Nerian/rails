@@ -39,12 +39,20 @@ module ActiveRecord
           pure_remote_dispatch(:supports_comments_in_create?)
         end
 
+        def supports_window_functions?
+          pure_remote_dispatch(:supports_window_functions?)
+        end
+
         def supports_common_table_expressions?
           pure_remote_dispatch(:supports_common_table_expressions?)
         end
 
         def supports_disabling_indexes?
           pure_remote_dispatch(:supports_disabling_indexes?)
+        end
+
+        def supports_enforced_check_constraints?
+          pure_remote_dispatch(:supports_enforced_check_constraints?)
         end
 
         def supports_explain?

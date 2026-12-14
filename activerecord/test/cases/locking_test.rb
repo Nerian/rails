@@ -196,6 +196,26 @@ class OptimisticLockingTest < ActiveRecord::TestCase
     assert_same error.record, p2
   end
 
+  def test_dup_resets_lock_version_after_checking_changes
+    person = Person.find(1)
+    person.update!(first_name: "anika2")
+    assert_not_predicate person, :changed?
+
+    copy = person.dup
+    assert_equal 0, copy.lock_version
+    assert_not_includes copy.changed, "lock_version"
+    assert_equal 1, person.lock_version
+  end
+
+  def test_dup_keeps_lock_version_change_of_original
+    person = Person.find(1)
+    person.lock_version = 5
+    assert_predicate person, :changed?
+
+    person.dup
+    assert_equal [0, 5], person.lock_version_change
+  end
+
   def test_lock_new_when_explicitly_passing_nil
     p1 = Person.new(first_name: "anika", lock_version: nil)
     p1.save!
@@ -788,7 +808,7 @@ class OptimisticLockingWithSchemaChangeTest < ActiveRecord::TestCase
     p1.reload
     assert_equal 1, p1.personal_legacy_things_count
     assert p1.destroy
-    assert_equal true, p1.frozen?
+    assert_true p1.frozen?
     assert_raises(ActiveRecord::RecordNotFound) { Person.find(p1.id) }
     assert_raises(ActiveRecord::RecordNotFound) { PersonalLegacyThing.find(t.id) }
   ensure
@@ -870,6 +890,40 @@ class PessimisticLockingTest < ActiveRecord::TestCase
       end
     end
 
+    def test_find_with_lock_strength_symbol
+      assert_nothing_raised do
+        Person.transaction do
+          Person.lock(:update).find(1)
+        end
+      end
+    end
+
+    if current_adapter?(:PostgreSQLAdapter)
+      def test_find_with_no_key_update_lock_strength
+        assert_match(/FOR NO KEY UPDATE\z/, Person.lock(:no_key_update).to_sql)
+
+        assert_nothing_raised do
+          Person.transaction do
+            Person.lock(:no_key_update).find(1)
+          end
+        end
+      end
+
+      def test_lock_bang_with_lock_strength_symbol
+        person = Person.find 1
+        assert_queries_match(/FOR NO KEY UPDATE/) do
+          Person.transaction { person.lock!(:no_key_update) }
+        end
+      end
+
+      def test_with_lock_with_lock_strength_symbol
+        person = Person.find 1
+        assert_queries_match(/FOR NO KEY UPDATE/) do
+          person.with_lock(:no_key_update) { }
+        end
+      end
+    end
+
     # PostgreSQL protests SELECT ... FOR UPDATE on an outer join.
     unless current_adapter?(:PostgreSQLAdapter)
       # Test locked eager find.
@@ -932,11 +986,11 @@ class PessimisticLockingTest < ActiveRecord::TestCase
       person = Person.find 1
       Person.transaction do
         outer_transaction = Person.lease_connection.transaction_manager.current_transaction
-        assert_equal true, outer_transaction.joinable?
+        assert_true outer_transaction.joinable?
         person.with_lock(requires_new: true, joinable: false) do
           current_transaction = Person.lease_connection.transaction_manager.current_transaction
           assert_not_equal outer_transaction, current_transaction
-          assert_equal false, current_transaction.joinable?
+          assert_false current_transaction.joinable?
         end
       end
     end

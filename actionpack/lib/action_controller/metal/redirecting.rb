@@ -23,7 +23,7 @@ module ActionController
       end
     end
 
-    ILLEGAL_HEADER_VALUE_REGEX = /[\x00-\x08\x0A-\x1F]/
+    ILLEGAL_HEADER_VALUE_REGEX = /[\x00-\x08\x0A-\x1F\x7F]/
 
     included do
       mattr_accessor :raise_on_open_redirects, default: false
@@ -189,13 +189,13 @@ module ActionController
     #
     # #### Options
     # *   `:allow_other_host` - Allow or disallow redirection to the host that is
-    #     different to the current host, defaults to true.
+    #     different to the current host, defaults to false.
     #
     #
     # All other options that can be passed to #redirect_to are accepted as options,
     # and the behavior is identical.
     def redirect_back_or_to(fallback_location, allow_other_host: _allow_other_host, **options)
-      if request.referer && (allow_other_host || _url_host_allowed?(request.referer))
+      if request.referer.present? && (allow_other_host || _url_host_allowed?(request.referer))
         redirect_to request.referer, allow_other_host: allow_other_host, **options
       else
         # The method level `allow_other_host` doesn't apply in the fallback case, omit

@@ -277,12 +277,12 @@ module ActiveRecord
             end
           end
 
-          sc = reflection.association_scope_cache(klass, routes) do |params|
-            as = AssociationScope.create { |_, column| params.bind(column) }
-            target_scope.merge!(as.scope(self, routes))
-          end
-
           klass.with_connection do |c|
+            sc = reflection.association_scope_cache(klass, routes, c) do |params|
+              as = AssociationScope.create { |_, column| params.bind(column) }
+              target_scope.merge!(as.scope(self, routes))
+            end
+
             sc.execute(->(name) { owner.read_attr(name) }, c, async: async) do |record|
               set_inverse_instance(record)
               set_strict_loading(record)
@@ -405,6 +405,14 @@ module ActiveRecord
             scope.eager_loading? ||
             klass.scope_attributes? ||
             reflection.source_reflection.active_record.has_default_scope?
+        end
+
+        def with_destroyed_by_association(records)
+          records.each { |record| record.destroyed_by_association = reflection }
+          yield
+        ensure
+          # A callback can stop the cascade before all the records are destroyed.
+          records.each { |record| record.destroyed_by_association = nil unless record.destroyed? }
         end
 
         def enqueue_destroy_association(options)

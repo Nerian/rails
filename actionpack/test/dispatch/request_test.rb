@@ -984,6 +984,43 @@ class RequestParamsParsing < BaseRequestTest
     assert_match "Invalid request parameters:", err.message
   end
 
+  # Rack::BadRequest was introduced in Rack 3.1
+  if defined?(Rack::BadRequest)
+    test "request_parameters raises BadRequest when the multipart boundary is too long" do
+      boundary = "A" * 71
+      input = "--#{boundary}\r\ncontent-disposition: form-data; name=\"foo\"\r\n\r\nbar\r\n--#{boundary}--\r\n"
+      request = stub_request(
+        "CONTENT_TYPE" => "multipart/form-data; boundary=#{boundary}",
+        "CONTENT_LENGTH" => input.bytesize.to_s,
+        "REQUEST_METHOD" => "PUT",
+        :input => input
+      )
+
+      err = assert_raises(ActionController::BadRequest) do
+        request.request_parameters
+      end
+
+      assert_match "Invalid request parameters: multipart boundary size too large", err.message
+    end
+
+    test "request_parameters raises BadRequest when the multipart file limit is exceeded" do
+      parts = (Rack::Utils.multipart_file_limit + 1).times.map do |i|
+        "--AaB03x\r\ncontent-disposition: form-data; name=\"f#{i}\"; filename=\"f#{i}\"\r\ncontent-type: text/plain\r\n\r\nx\r\n"
+      end
+      input = parts.join + "--AaB03x--\r\n"
+      request = stub_request(
+        "CONTENT_TYPE" => "multipart/form-data; boundary=AaB03x",
+        "CONTENT_LENGTH" => input.bytesize.to_s,
+        "REQUEST_METHOD" => "POST",
+        :input => input
+      )
+
+      assert_raises(ActionController::BadRequest) do
+        request.request_parameters
+      end
+    end
+  end
+
   test "request_parameters raises BadRequest when content length is higher than actual data length" do
     request = stub_request(
       "CONTENT_TYPE" => "multipart/form-data; boundary=AaB03x",
@@ -1308,7 +1345,7 @@ class RequestFormat < BaseRequestTest
   test "format is not nil with unknown format" do
     request = stub_request("QUERY_STRING" => "format=hello")
 
-    assert_equal true, request.format.nil?
+    assert_true request.format.nil?
     assert_not_predicate request.format, :html?
     assert_not_predicate request.format, :xml?
     assert_not_predicate request.format, :json?
@@ -1544,8 +1581,12 @@ class RequestParameters < BaseRequestTest
   end
 
   test "parameters key containing an invalid UTF8 character" do
-    request = stub_request("QUERY_STRING" => "%81E=bar")
-    assert_raises(ActionController::BadRequest) { request.parameters }
+    request = stub_request("QUERY_STRING" => "foo%81E=bar")
+
+    err = assert_raises(ActionController::BadRequest) { request.parameters }
+
+    assert_predicate err.message, :valid_encoding?
+    assert_equal "Invalid query parameters: Invalid encoding for parameter: foo�E", err.message
   end
 
   test "parameters containing a deeply nested invalid UTF8 character" do
@@ -1566,6 +1607,33 @@ class RequestParameters < BaseRequestTest
 
     assert_predicate err.message, :valid_encoding?
     assert_equal "Invalid request parameters: Invalid encoding for parameter: �E", err.message
+  end
+
+  test "JSON parameters key containing an invalid UTF8 character" do
+    data = +"{\"foo\x81E\":\"bar\"}"
+    request = stub_request(
+      "REQUEST_METHOD" => "POST",
+      "CONTENT_LENGTH" => data.bytesize.to_s,
+      "CONTENT_TYPE" => "application/json",
+      :input => data
+    )
+
+    err = assert_raises(ActionController::BadRequest) { request.parameters }
+
+    assert_predicate err.message, :valid_encoding?
+    assert_equal "Invalid request parameters: Invalid encoding for parameter: foo�E", err.message
+  end
+
+  test "JSON parameters containing a deeply nested key with an invalid UTF8 character" do
+    data = +"{\"foo\":[{\"bar\":{\"\x81E\":1}}]}"
+    request = stub_request(
+      "REQUEST_METHOD" => "POST",
+      "CONTENT_LENGTH" => data.bytesize.to_s,
+      "CONTENT_TYPE" => "application/json",
+      :input => data
+    )
+
+    assert_raises(ActionController::BadRequest) { request.parameters }
   end
 
   test "query parameters specified as ASCII_8BIT encoded do not raise InvalidParameterError" do
@@ -1659,6 +1727,16 @@ class RequestParameterFilter < BaseRequestTest
     assert_equal "[FILTERED]", request.raw_post
     assert_equal "[FILTERED]", request.params["amount"]
     assert_equal "1", request.params["step"]
+  end
+
+  test "filtered_env filters rack.request.form_pairs" do
+    request = stub_request(
+      "REQUEST_METHOD" => "POST",
+      "rack.request.form_pairs" => [["credit_card_payment[card_number]", "4111111111111111"]],
+      "action_dispatch.parameter_filter" => [:card_number]
+    )
+
+    assert_equal "[FILTERED]", request.filtered_env["rack.request.form_pairs"]
   end
 
   test "filtered_path returns path with filtered query string" do
@@ -2053,7 +2131,7 @@ class RequestCacheControlDirectives < BaseRequestTest
 
   test "max_stale returns true when max-stale is present without a value" do
     request = stub_request("HTTP_CACHE_CONTROL" => "max-stale")
-    assert_equal true, request.cache_control_directives.max_stale
+    assert_true request.cache_control_directives.max_stale
   end
 
   test "max_stale? returns true when max-stale is present with or without a value" do
@@ -2120,8 +2198,8 @@ class RequestMimeNegotiationSettingsTest < ActiveSupport::TestCase
     old = ActionDispatch::Request.ignore_accept_header
     ActionDispatch::Request.ignore_accept_header = true
 
-    assert_equal true, ActionDispatch::Http::MimeNegotiation.ignore_accept_header
-    assert_equal true, ActionDispatch::TestRequest.ignore_accept_header
+    assert_true ActionDispatch::Http::MimeNegotiation.ignore_accept_header
+    assert_true ActionDispatch::TestRequest.ignore_accept_header
   ensure
     ActionDispatch::Request.ignore_accept_header = old
   end

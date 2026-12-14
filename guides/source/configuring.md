@@ -68,8 +68,10 @@ Below are the default values associated with each target version. In cases of co
 - [`config.action_dispatch.strict_accept_header`](#config-action-dispatch-strict-accept-header): `true`
 - [`config.action_view.erb_implementation`](#config-action-view-erb-implementation): `:herb`
 - [`config.active_job.enqueue_after_transaction_commit`](#config-active-job-enqueue-after-transaction-commit): `true`
+- [`config.active_record.association_scope_keeps_owner_conditions`](#config-active-record-association-scope-keeps-owner-conditions): `true`
 - [`config.active_record.postgresql_adapter_decode_bytea`](#config-active-record-postgresql-adapter-decode-bytea): `true`
 - [`config.active_record.postgresql_adapter_decode_money`](#config-active-record-postgresql-adapter-decode-money): `true`
+- [`config.active_record.postgresql_adapter_unqualified_extension_names`](#config-active-record-postgresql-adapter-unqualified-extension-names): `true`
 - [`config.active_storage.analyze`](#config-active-storage-analyze): `:immediately`
 - [`config.active_storage.s3_public_uploads_via_acl`](#config-active-storage-s3-public-uploads-via-acl): `false`
 - [`config.active_support.message_serializer`](#config-active-support-message-serializer): `:json`
@@ -161,7 +163,6 @@ Below are the default values associated with each target version. In cases of co
 #### Default Values for Target Version 6.0
 
 - [`config.action_dispatch.use_cookies_with_metadata`](#config-action-dispatch-use-cookies-with-metadata): `true`
-- [`config.action_mailer.delivery_job`](#config-action-mailer-delivery-job): `"ActionMailer::MailDeliveryJob"`
 - [`config.action_view.default_enforce_utf8`](#config-action-view-default-enforce-utf8): `false`
 - [`config.active_record.collection_cache_versioning`](#config-active-record-collection-cache-versioning): `true`
 - [`config.active_storage.queues.analysis`](#config-active-storage-queues-analysis): `:active_storage_analysis`
@@ -273,7 +274,7 @@ Accepts an array of paths from which Rails will autoload constants that won't be
 
 #### `config.autoload_paths`
 
-Accepts an array of paths from which Rails will autoload constants. Default is an empty array. Since [Rails 6](upgrading_ruby_on_rails.html#autoloading), it is not recommended to adjust this. See [Autoloading and Reloading Constants](autoloading_and_reloading_constants.html#config-autoload-paths).
+Accepts an array of paths from which Rails will autoload constants. Default is an empty array. Since [Rails 6](upgrading_ruby_on_rails.html#autoloading), it is not recommended to adjust this. See [Autoloading and Reloading Constants](autoloading_and_reloading_constants.html#adding-autoload-paths).
 
 #### `config.beginning_of_week`
 
@@ -323,8 +324,12 @@ See [Adding a Nonce](security.html#adding-a-nonce) in the Security Guide
 
 #### `config.content_security_policy_report_only`
 
-See [Reporting Violations](security.html#reporting-violations) in the Security
-Guide
+Set to `true` to send the `content_security_policy` as
+`Content-Security-Policy-Report-Only` instead of enforcing it, or pass a block to
+define a separate policy that is reported alongside the enforced one.
+
+See the [Security guide](security.html#adding-a-csp-to-legacy-content) for more
+information.
 
 #### `config.credentials.content_path`
 
@@ -1363,6 +1368,12 @@ The options are `:schema_search_path` (the default) which dumps any schemas list
 `:all` which always dumps all schemas regardless of the `schema_search_path`,
 or a string of comma separated schemas.
 
+PostgreSQL extensions are database-level objects rather than schema objects, so
+`enable_extension` statements are dumped regardless of this setting. So is
+`create_schema "name", if_not_exists: true` for a schema that one of them names
+with `schema:`, other than `public` and system schemas. See
+[Extensions](active_record_postgresql.html#extensions) in the PostgreSQL guide.
+
 #### `config.active_record.before_committed_on_all_records`
 
 Enable before_committed! callbacks on all enrolled records in a transaction.
@@ -1708,6 +1719,53 @@ ActiveRecord::Base.connection
      .select_value("select '12.34'::money").class #=> BigDecimal
 ```
 
+
+The default value depends on the `config.load_defaults` target version:
+
+| Starting with version | The default value is |
+| --------------------- | -------------------- |
+| (original)            | `false`              |
+| 8.2                   | `true`               |
+
+#### `config.active_record.postgresql_adapter_unqualified_extension_names`
+
+Specifies whether `PostgreSQLAdapter#extensions` returns extension names only.
+When `false`, it can return a schema-qualified name, such as
+`"heroku_ext.pgcrypto"`.
+
+```ruby
+ActiveRecord::Base.lease_connection.extensions
+# => ["pgcrypto", "plpgsql"]            when true
+# => ["heroku_ext.pgcrypto", "plpgsql"] when false
+```
+
+The default value depends on the `config.load_defaults` target version:
+
+| Starting with version | The default value is |
+| --------------------- | -------------------- |
+| (original)            | `false`              |
+| 8.2                   | `true`               |
+
+#### `config.active_record.association_scope_keeps_owner_conditions`
+
+Specifies whether an association always applies the conditions tying the
+records to the owner: the foreign key, and the polymorphic type of an `as:`
+association. When `true`, an association scope can't remove or replace them
+with `unscope(where: ...)`, `unscope(:where)`, or `rewhere`, when loading the
+association, preloading, eager loading, and joining it.
+
+```ruby
+class Car < ActiveRecord::Base
+  has_many :all_bulbs, -> { unscope(:where) }, class_name: "Bulb"
+end
+
+car.all_bulbs
+# true:  SELECT "bulbs".* FROM "bulbs" WHERE "bulbs"."car_id" = ?
+# false: SELECT "bulbs".* FROM "bulbs"
+```
+
+When `false`, the scope removes or replaces them as before, and a deprecation
+warning is shown.
 
 The default value depends on the `config.load_defaults` target version:
 
@@ -2467,6 +2525,17 @@ Specifies server specific X-Sendfile header. This is useful for accelerated file
 Sets the HTTP Auth salt value. Defaults
 to `'http authentication'`.
 
+#### `config.action_dispatch.allow_rack_multipart_encoding`
+
+Sets whether Rack arbitrary string encoding in multipart form-data.
+Defaults to `false`.
+
+If set to `false` Rack is patched to only allow UTF-8 and binary strings in multipart form-data.
+
+| Starting with version | The default value is |
+| --------------------- | -------------------- |
+| (original)            | `false`              |
+
 #### `config.action_dispatch.signed_cookie_salt`
 
 Sets the signed cookies salt value.
@@ -2524,9 +2593,9 @@ The default value depends on the `config.load_defaults` target version:
 
 #### `config.action_dispatch.perform_deep_munge`
 
-Configures whether `deep_munge` method should be performed on the parameters.
-See [Security Guide](security.html#unsafe-query-generation) for more
-information. It defaults to `true`.
+Configures whether `deep_munge` method should be performed on the request parameters. This method automatically filters an array parameter to remove `nil` objects, which may be used to add undesirable `IS NULL` clauses to a SQL query.
+
+See [CVE-2012-2660](https://groups.google.com/g/rubyonrails-security/c/8SA-M3as7A8/m/Mr9fi9X4kNgJ), [CVE-2012-2694](https://groups.google.com/g/rubyonrails-security/c/jILZ34tAHF4/m/7x0hLH-o0-IJ), and [CVE-2013-0155](https://groups.google.com/g/rubyonrails-security/c/c7jT-EeN9eI/m/L0u4e87zYGMJ) for further information.
 
 #### `config.action_dispatch.rescue_responses`
 
@@ -2571,7 +2640,7 @@ Configures which exceptions are unwrapped. Wrapper exceptions will have their ca
 instead of themselves.
 
 ```ruby
-config.action_dispatch.wrapper_exceptions += [WrapperException]
+config.action_dispatch.wrapper_exceptions += ["WrapperException"]
 
 begin
   raise OriginalException
@@ -3159,14 +3228,7 @@ The default value depends on the `config.load_defaults` target version:
 
 #### `config.action_mailer.delivery_job`
 
-Specifies delivery job for mail.
-
-The default value depends on the `config.load_defaults` target version:
-
-| Starting with version | The default value is |
-| --------------------- | -------------------- |
-| (original)            | `ActionMailer::MailDeliveryJob` |
-| 6.0                   | `"ActionMailer::MailDeliveryJob"` |
+Specifies delivery job for mail. Defaults to `ActionMailer::MailDeliveryJob`.
 
 #### `config.action_mailer.raise_on_missing_callback_actions`
 
@@ -3715,6 +3777,22 @@ config.active_storage.previewers = [ActiveStorage::Previewer::PopplerPDFPreviewe
 
 `PopplerPDFPreviewer` and `MuPDFPreviewer` can generate a thumbnail from the first page of a PDF blob; `VideoPreviewer` from the relevant frame of a video blob.
 
+#### `config.active_storage.transformers`
+
+Accepts an array of classes indicating the transformers available for Active Storage blobs, in
+addition to the one set by [`config.active_storage.variant_processor`](#config-active-storage-variant-processor).
+Each class must implement the interface defined by `ActiveStorage::Transformers::Transformer`,
+including `accept?`. A blob accepted by one of them is variable even when its media type is not an
+image, and its variants default to the blob's own format rather than to PNG.
+
+```ruby
+# config/application.rb
+require_relative "../lib/audio_transformer" # to resolve AudioTransformer
+config.active_storage.transformers = [ AudioTransformer ]
+```
+
+The default value is `[]`.
+
 #### `config.active_storage.paths`
 
 Accepts a hash of options indicating the locations of previewer/analyzer commands. The default is `{}`, meaning the commands will be looked for in the default path. Can include any of these options:
@@ -3852,7 +3930,14 @@ Directs ActiveStorage::Attachments to touch its corresponding record when update
 Determines whether the S3 service sets the `public-read` ACL on uploads for services configured with
 `public: true`. Bucket owner enforced is now both the default and the recommended S3 object ownership setting,
 and rejects any request that specifies an ACL. Set this to `false` for such buckets, then grant public read
-access through a bucket policy. The default is true.
+access through a bucket policy.
+
+The default value depends on the `config.load_defaults` target version:
+
+| Starting with version | The default value is |
+| --------------------- | -------------------- |
+| (original)            | `true`               |
+| 8.2                   | `false`              |
 
 #### `config.active_storage.routes_prefix`
 
@@ -3871,6 +3956,36 @@ config.active_storage.routes_prefix = { path: "/files", subdomain: "assets" }
 ```
 
 The default is `/rails/active_storage`.
+
+#### `config.active_storage.blob_prefix`
+
+Sets a prefix for the keys of new blobs, which most services present as a folder.
+
+```ruby
+config.active_storage.blob_prefix = "active_storage"
+# New blob keys look like "active_storage/xtapjjcjiudrlk3tmwyjgpuobabd"
+```
+
+Per-attachment prefixes set with the `:prefix` option of `has_one_attached` and
+`has_many_attached` are appended to it. Existing blobs keep their keys.
+
+The default is `nil`, which stores blobs without a prefix.
+
+#### `config.active_storage.direct_upload_prefix`
+
+Sets a prefix for the keys of blobs created by direct uploads, appended to
+`config.active_storage.blob_prefix`.
+
+```ruby
+config.active_storage.blob_prefix = "active_storage"
+config.active_storage.direct_upload_prefix = "direct_uploads"
+# Directly uploaded blob keys look like "active_storage/direct_uploads/xtapjjcjiudrlk3tmwyjgpuobabd"
+```
+
+To choose the prefix per request, subclass `ActiveStorage::DirectUploadsController`
+and override `direct_upload_prefix`. See [Prefixing Direct Uploads](active_storage_overview.html#prefixing-direct-uploads).
+
+The default is `nil`.
 
 #### `config.active_storage.track_variants`
 
@@ -4562,9 +4677,9 @@ end
 
 ### Available Load Hooks
 
-These are the load hooks you can use in your own code. To hook into the initialization process of one of the following classes use the available hook.
+These are the load hooks you can use in your own code. To run code when a class or module loads, use its hook.
 
-| Class                                | Hook                                 |
+| Class or Module                      | Hook                                 |
 | -------------------------------------| ------------------------------------ |
 | `ActionCable`                        | `action_cable`                       |
 | `ActionCable::Channel::Base`         | `action_cable_channel`               |
@@ -4586,6 +4701,7 @@ These are the load hooks you can use in your own code. To hook into the initiali
 | `ActionMailbox::TestCase`            | `action_mailbox_test_case`           |
 | `ActionMailer::Base`                 | `action_mailer`                      |
 | `ActionMailer::TestCase`             | `action_mailer_test_case`            |
+| `ActionMailer::TestHelper`           | `action_mailer_test_helper`          |
 | `ActionText::Content`                | `action_text_content`                |
 | `ActionText::Record`                 | `action_text_record`                 |
 | `ActionText::RichText`               | `action_text_rich_text`              |

@@ -130,6 +130,7 @@ module ActiveRecord
       def ractor_connection_capabilities # :nodoc:
         {
           supports_advisory_locks?: supports_advisory_locks?,
+          supports_altering_enforced_check_constraints?: supports_altering_enforced_check_constraints?,
           supports_bulk_alter?: supports_bulk_alter?,
           supports_check_constraints?: supports_check_constraints?,
           supports_comments?: supports_comments?,
@@ -139,6 +140,7 @@ module ActiveRecord
           supports_ddl_transactions?: supports_ddl_transactions?,
           supports_deferrable_constraints?: supports_deferrable_constraints?,
           supports_disabling_indexes?: supports_disabling_indexes?,
+          supports_enforced_check_constraints?: supports_enforced_check_constraints?,
           supports_enforced_foreign_keys?: supports_enforced_foreign_keys?,
           supports_exclusion_constraints?: supports_exclusion_constraints?,
           supports_explain?: supports_explain?,
@@ -268,6 +270,7 @@ module ActiveRecord
         @last_activity = nil
         @verified = false
         @needs_reconnect = false
+        @configuring_connection = false
         @proxied = false
         @unfinalized_intents = []
 
@@ -387,6 +390,12 @@ module ActiveRecord
         end
 
         @owner = ActiveSupport::IsolatedExecutionState.context
+      end
+
+      # Whether the current thread uses this connection while another thread
+      # has it pinned, as server threads do in transactional system tests.
+      def borrowed? # :nodoc:
+        @pinned && @owner != ActiveSupport::IsolatedExecutionState.context
       end
 
       def connection_descriptor # :nodoc:
@@ -611,6 +620,17 @@ module ActiveRecord
         false
       end
 
+      # Does this adapter support NOT ENFORCED check constraints?
+      def supports_enforced_check_constraints?
+        false
+      end
+
+      # Does this adapter support changing an existing check constraint between
+      # ENFORCED and NOT ENFORCED?
+      def supports_altering_enforced_check_constraints?
+        false
+      end
+
       # Does this adapter support creating check constraints?
       def supports_check_constraints?
         false
@@ -708,6 +728,16 @@ module ActiveRecord
       end
 
       def supports_disabling_indexes?
+        false
+      end
+
+      # Whether `(a, b) > (x, y)` reads an index on `(a, b)` from `(x, y)`.
+      def supports_row_value_comparison? # :nodoc:
+        false
+      end
+
+      # Whether row value comparisons plan better as `a >= x AND (a, b) > (x, y)`.
+      def row_value_comparison_needs_leading_bound? # :nodoc:
         false
       end
 
@@ -828,6 +858,20 @@ module ActiveRecord
         budget = build_retry_budget(allow_retry: true, reconnectable: false)
 
         @lock.synchronize do
+          if restore_transactions && !transaction_manager.restorable?
+            # The open transaction already sent queries, so a new connection
+            # cannot bring it back, and returning without it would let the
+            # rest of the block run outside any transaction. Leave the
+            # connection and the transactions as they are: the block's
+            # rollback deals with them, as after a failed query.
+            @verified = false
+            raise ConnectionFailed.new(
+              "Cannot reconnect inside a transaction that already sent queries: " \
+              "it cannot be restored on a new connection. Roll it back first.",
+              connection_pool: @pool
+            )
+          end
+
           attempt_configure_connection do
             @allow_preconnect = false
 
@@ -924,6 +968,10 @@ module ActiveRecord
       def verify
         return if @verified
         return if (last_activity = seconds_since_last_activity) && last_activity < verify_timeout
+        # A transaction that already sent queries cannot be restored, so there
+        # is nothing to repair here: its next query raises, as on any
+        # connection lost inside such a transaction.
+        return unless transaction_manager.restorable?
         verify!
       end
 
@@ -1168,8 +1216,13 @@ module ActiveRecord
       end
 
       private
+        # Queries issued while the connection is being configured must not
+        # reconnect. `reconnect!` is already in progress and owns the retry
+        # budget. Nesting another `reconnect!` gives that call a fresh budget
+        # and overflows the stack when the server accepts login and then drops
+        # the first real query.
         def reconnect_can_restore_state?
-          transaction_manager.restorable? && !@raw_connection_dirty
+          !@configuring_connection && transaction_manager.restorable? && !@raw_connection_dirty
         end
 
         # Lock the monitor, ensure we're properly connected and
@@ -1221,6 +1274,9 @@ module ActiveRecord
               if attempt_retry(translated_exception, budget)
                 if retryable_connection_error?(translated_exception)
                   ensure_connection_ready(allow_retry:, materialize_transactions: false)
+                  # The reconnect has its own budget, so it can run past this
+                  # query's deadline: never re-send the query once it has.
+                  raise translated_exception if budget.expired?
                 end
                 retry
               end
@@ -1428,10 +1484,7 @@ module ActiveRecord
               Arel::Collectors::Bind.new,
             )
           else
-            Arel::Collectors::SubstituteBinds.new(
-              self,
-              Arel::Collectors::SQLString.new,
-            )
+            Arel::Collectors::SubstituteBinds.new(self)
           end
         end
 
@@ -1454,10 +1507,14 @@ module ActiveRecord
         end
 
         def attempt_configure_connection
+          already_configuring = @configuring_connection
+          @configuring_connection = true
           yield
         rescue Exception # Need to handle things such as Timeout::ExitException
           disconnect!
           raise
+        ensure
+          @configuring_connection = already_configuring
         end
 
         def default_prepared_statements

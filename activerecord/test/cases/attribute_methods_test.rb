@@ -388,6 +388,27 @@ class AttributeMethodsTest < ActiveRecord::TestCase
     assert_equal Topic.column_names, Topic.instantiate(topic.attributes_for_database).attributes.keys
   end
 
+  test "attributes_for_database serializes the attributes the record had when it was called" do
+    topic = Topic.new(title: "title", author_name: "David")
+    title = Object.new
+    title.define_singleton_method(:to_s) { topic.author_name = "Mary"; "title" }
+    topic.title = title
+
+    assert_equal "David", topic.attributes_for_database["author_name"]
+    assert_equal "Mary", topic.author_name
+  end
+
+  test "attributes_before_type_cast returns the attributes the record had when it was called" do
+    topic = nil
+    klass = Class.new(Topic) do
+      attribute :title, default: -> { topic.author_name = "Mary"; "title" }
+    end
+    topic = klass.new(author_name: "David")
+
+    assert_equal "David", topic.attributes_before_type_cast["author_name"]
+    assert_equal "Mary", topic.author_name
+  end
+
   test "read attributes after type cast on a date" do
     tz = "Pacific Time (US & Canada)"
 
@@ -688,10 +709,10 @@ class AttributeMethodsTest < ActiveRecord::TestCase
 
   test "string attribute predicate" do
     [nil, "", " "].each do |value|
-      assert_equal false, Topic.new(author_name: value).author_name?
+      assert_false Topic.new(author_name: value).author_name?
     end
 
-    assert_equal true, Topic.new(author_name: "Name").author_name?
+    assert_true Topic.new(author_name: "Name").author_name?
 
     ActiveModel::Type::Boolean::FALSE_VALUES.each do |value|
       assert_predicate Topic.new(author_name: value), :author_name?
@@ -700,20 +721,20 @@ class AttributeMethodsTest < ActiveRecord::TestCase
 
   test "number attribute predicate" do
     [nil, 0, "0"].each do |value|
-      assert_equal false, Developer.new(salary: value).salary?
+      assert_false Developer.new(salary: value).salary?
     end
 
-    assert_equal true, Developer.new(salary: 1).salary?
-    assert_equal true, Developer.new(salary: "1").salary?
+    assert_true Developer.new(salary: 1).salary?
+    assert_true Developer.new(salary: "1").salary?
   end
 
   test "boolean attribute predicate" do
     [nil, "", false, "false", "f", 0].each do |value|
-      assert_equal false, Topic.new(approved: value).approved?
+      assert_false Topic.new(approved: value).approved?
     end
 
     [true, "true", "1", 1].each do |value|
-      assert_equal true, Topic.new(approved: value).approved?
+      assert_true Topic.new(approved: value).approved?
     end
   end
 
@@ -1285,11 +1306,11 @@ class AttributeMethodsTest < ActiveRecord::TestCase
     assert_equal("New topic", topic.title_alias_to_be_undefined)
     topic_class.undefine_attribute_methods
 
-    assert_equal false, topic_class.method_defined?(:title_alias_to_be_undefined)
+    assert_false topic_class.method_defined?(:title_alias_to_be_undefined)
 
     topic_class.define_attribute_methods
 
-    assert_equal true, topic_class.method_defined?(:title_alias_to_be_undefined)
+    assert_true topic_class.method_defined?(:title_alias_to_be_undefined)
     assert_equal "New topic", topic.title_alias_to_be_undefined
   end
 

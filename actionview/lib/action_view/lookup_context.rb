@@ -281,16 +281,19 @@ module ActionView
     def formats=(values)
       if values
         values = values.dup
-        values.concat(default_formats) if values.delete "*/*"
+        defaults = default_formats if values.delete "*/*"
         values.uniq!
 
         Template.validate_formats(values)
 
-        if (values.length == 1) && (values[0] == :js)
-          values << :html
-          @html_fallback_for_js = true
+        if defaults
+          values.concat(defaults)
+          values.uniq!
         end
       end
+
+      @html_fallback_for_js = values && values.length == 1 && values[0] == :js
+      values << :html if @html_fallback_for_js
       super(values)
     end
 

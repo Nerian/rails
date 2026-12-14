@@ -1,3 +1,22 @@
+*   Combine `except_on` given at both the `validates` level and inside a specific
+    validator, like `on` already does.
+
+    The inner option replaced the outer one, so `validates :password,
+    presence: { except_on: :create }, except_on: :update` still validated in the
+    `:update` context.
+
+    *Carlos Daniel Pohlod*
+
+*   Fix numericality `:odd` and `:even` options raising for non-finite values.
+
+    Infinity, NaN, and numeric strings that overflow to infinity, such as
+    `"1e400"`, now add the `:odd` or `:even` error instead of raising
+    `FloatDomainError`.
+
+    Fixes #59852.
+
+    *Andy Wang*
+
 *   Fix `:integer` attributes silently truncating 64-bit integer strings.
 
     Strings cast by `ActiveModel::Type::Integer` are cut to `limit * 4` bytes.

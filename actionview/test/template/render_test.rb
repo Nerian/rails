@@ -64,6 +64,14 @@ module RenderTestCases
     assert_equal(%Q(document.write("<b>Hello from an HTML partial!<\\/b>")\n), rendered_templates)
   end
 
+  def test_nested_partial_inherits_explicit_format_after_switching_from_js
+    @controller_view.lookup_context.formats = [:js]
+    @controller_view.lookup_context.formats = [:html]
+
+    rendered = @controller_view.render(partial: "test/first_layer", formats: :xml)
+    assert_equal({ "format" => "XML", "children" => ["XML"] }, JSON.parse(rendered))
+  end
+
   def test_render_without_options
     e = assert_raises(ArgumentError) { @view.render() }
     assert_match(/You invoked render but did not give any of (.+) option\./, e.message)
@@ -152,7 +160,7 @@ module RenderTestCases
   def test_render_raw_is_html_safe_and_does_not_escape_output
     buffer = ActiveSupport::SafeBuffer.new
     buffer << @view.render(template: "plain_text")
-    assert_equal true, buffer.html_safe?
+    assert_true buffer.html_safe?
     assert_equal "<%= hello_world %>\n", buffer
   end
 
@@ -1205,24 +1213,52 @@ class CachedCollectionViewRenderTest < ActiveSupport::TestCase
       view.render(partial: ModelType.new)
     end
 
+    def self.render_collection
+      resolver = ActionView::FixtureResolver.new("test/_item.html.erb" => "<%= item %>")
+      details = { locale: [:en], formats: [:html], variants: [], handlers: [:erb] }
+      lookup_context = ActionView::LookupContext.new([resolver], details, ["test"])
+      view = ActionView::Base.with_empty_template_cache.with_context(lookup_context)
+      view.render(partial: "test/item", collection: [1, 2, 3])
+    end
+
     test "renders an object partial with a namespaced partial name inside a non-main Ractor" do
       Mime.eager_load!
       rendered_on_main = self.class.render_object_partial
       assert_equal "Hello from model_types/model_type", rendered_on_main
 
-      ActionView::Template::Handlers::ERB.escape_ignore_list.freeze
-      ActiveSupport::Ractors.unshareable_proc_action = :raise
-      ActiveSupport::Notifications.send(:record_subscriptions)
-      Ractor.make_shareable(ActiveSupport.event_reporter)
-
-      I18n::Config.prepend(Module.new do
-        def available_locales = [:en].freeze
-      end)
+      prepare_rendering_on_ractor
 
       rendered_in_ractor = on_ractor { ObjectRenderingRactorTest.render_object_partial }
 
       assert_equal rendered_on_main, rendered_in_ractor
     end
+
+    test "renders a collection without a spacer template inside a non-main Ractor" do
+      Mime.eager_load!
+      rendered_on_main = self.class.render_collection
+      assert_equal "123", rendered_on_main
+
+      prepare_rendering_on_ractor
+
+      rendered_in_ractor = on_ractor { ObjectRenderingRactorTest.render_collection }
+
+      assert_equal rendered_on_main, rendered_in_ractor
+      assert_ractor_shareable ActionView::AbstractRenderer::RenderedTemplate::EMPTY_SPACER
+    end
+
+    private
+      # Changes global state. ActiveSupport::Testing::Isolation runs each test
+      # in its own process, so it doesn't reach other tests.
+      def prepare_rendering_on_ractor
+        ActionView::Template::Handlers::ERB.escape_ignore_list.freeze
+        ActiveSupport::Ractors.unshareable_proc_action = :raise
+        ActiveSupport::Notifications.send(:record_subscriptions)
+        Ractor.make_shareable(ActiveSupport.event_reporter)
+
+        I18n::Config.prepend(Module.new do
+          def available_locales = [:en].freeze
+        end)
+      end
   end
 
   private

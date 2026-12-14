@@ -7,7 +7,7 @@ rescue LoadError => e
   raise e
 end
 
-require "connection_pool"
+require "active_support/connection_pool"
 require "active_support/core_ext/enumerable"
 require "active_support/core_ext/array/extract_options"
 require "active_support/core_ext/numeric/time"
@@ -36,6 +36,8 @@ module ActiveSupport
       OVERRIDDEN_OPTIONS = UNIVERSAL_OPTIONS
 
       # Advertise cache versioning support.
+      #
+      #: () -> bool
       def self.supports_cache_versioning?
         true
       end

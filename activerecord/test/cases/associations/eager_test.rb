@@ -634,6 +634,14 @@ class EagerAssociationTest < ActiveRecord::TestCase
     assert_equal [comments(:does_it_hurt)], assert_no_queries { author.special_post_comments }
   end
 
+  def test_preloading_sti_keeps_type_condition_when_association_scope_has_a_type_condition
+    post = Post.preload(:special_comments_except_sub, :special_comments_except_sub_ratings).find(posts(:sti_comments).id)
+
+    assert_equal [comments(:eager_sti_on_associations_s_comment1), comments(:eager_sti_on_associations_s_comment2)],
+      assert_no_queries { post.special_comments_except_sub.sort_by(&:id) }
+    assert_equal [ratings(:special_comment_rating)], assert_no_queries { post.special_comments_except_sub_ratings.to_a }
+  end
+
   def test_preloading_with_has_one_through_an_sti_with_after_initialize
     author_a = Author.create!(name: "A")
     author_b = Author.create!(name: "B")
@@ -1088,11 +1096,11 @@ class EagerAssociationTest < ActiveRecord::TestCase
     )
   end
 
-  def test_limited_eager_with_default_order
+  def test_limited_eager_with_fallback_order
     posts = Post.includes(:author, :comments).where("authors.name" => "David").limit(2).offset(1)
 
-    assert_equal posts(:thinking, :sti_comments), posts.default_order("UPPER(posts.title)").to_a
-    assert_equal posts(:sti_post_and_comments, :sti_comments), posts.default_order("UPPER(posts.title) DESC").to_a
+    assert_equal posts(:thinking, :sti_comments), posts.fallback_order("UPPER(posts.title)").to_a
+    assert_equal posts(:sti_post_and_comments, :sti_comments), posts.fallback_order("UPPER(posts.title) DESC").to_a
   end
 
   def test_limited_eager_with_multiple_order_columns
@@ -1365,7 +1373,62 @@ class EagerAssociationTest < ActiveRecord::TestCase
     end
   end
 
-  def test_preload_has_many_through_with_default_order
+  def test_preload_customized_nested_has_many_through_after_uncustomized_one_on_the_same_through_association
+    %i[post_categories_desc readonly_post_categories].each do |association|
+      expected = authors(:david).public_send(association).to_a
+      preloaded = Author.preload(:post_categories, association).find(authors(:david).id).public_send(association)
+
+      assert_equal expected, preloaded, association
+      assert_equal expected.map(&:readonly?), preloaded.map(&:readonly?), association
+    end
+  end
+
+  def test_preload_readonly_filtered_has_many_through
+    Rating.create!(comment: comments(:greetings), value: 1)
+
+    %i[readonly_welcome_post_comments readonly_plain_comment_ratings].each do |association|
+      expected = authors(:david).public_send(association).sort_by(&:id)
+      assert_not_empty expected, association
+
+      preloaded = Author.preload(association).find(authors(:david).id).public_send(association).sort_by(&:id)
+
+      assert_equal expected, preloaded, association
+      preloaded.each { |record| assert_predicate record, :readonly?, association }
+    end
+  end
+
+  def test_preload_filtered_has_many_through_a_nested_one_after_a_sibling
+    Rating.create!(comment: comments(:greetings), value: 9)
+    expected = authors(:david).good_ratings.to_a
+    assert_not_empty expected
+
+    assert_equal expected, Author.preload(:post_comment_ratings, :good_ratings).find(authors(:david).id).good_ratings
+  end
+
+  # The nested through's own conditions need its through table, so the source
+  # records its through scope eager loads are reused rather than queried alone.
+  def test_preload_filtered_has_many_through_a_nested_one_filtered_on_its_through_table
+    Rating.create!(comment: comments(:greetings), value: 9)
+    Rating.create!(comment: comments(:greetings), value: 1)
+    expected = authors(:david).good_welcome_post_ratings.to_a
+    assert_equal [9], expected.map(&:value)
+
+    assert_equal expected, Author.preload(:good_welcome_post_ratings).find(authors(:david).id).good_welcome_post_ratings
+  end
+
+  # The nested through loads the comments with its own query, which loads their
+  # ratings without the condition of the outer association.
+  def test_preload_filtered_has_many_through_a_nested_one_loading_the_source_records
+    Rating.create!(comment: comments(:greetings), value: 9)
+    Rating.create!(comment: comments(:greetings), value: 1)
+
+    %i[good_ratings_of_comments_with_preload good_ratings_of_comments_with_eager_load].each do |association|
+      preloaded = Author.preload(association).find(authors(:david).id).public_send(association)
+      assert_equal [9], preloaded.map(&:value), association
+    end
+  end
+
+  def test_preload_has_many_through_with_fallback_order
     author = Author.create!(name: "Preload Test")
     [posts(:welcome), posts(:sti_post_and_comments), posts(:sti_comments), posts(:thinking)].each do |post|
       Categorization.create!(author: author, post: post, category: categories(:general))
@@ -1374,14 +1437,14 @@ class EagerAssociationTest < ActiveRecord::TestCase
 
     assert_equal expected, Author.preload(:categorized_posts_by_default_desc).find(author.id).categorized_posts_by_default_desc
     assert_equal expected, Author.preload(:categorized_posts, :categorized_posts_by_default_desc).find(author.id).categorized_posts_by_default_desc
-    assert_equal expected.map(&:id), Author.preload(:categorized_posts_with_default_order_scope).find(author.id).categorized_posts_with_default_order_scope.map(&:id)
+    assert_equal expected.map(&:id), Author.preload(:categorized_posts_with_fallback_order_scope).find(author.id).categorized_posts_with_fallback_order_scope.map(&:id)
 
     expected = [posts(:sti_post_and_comments), posts(:sti_comments), posts(:welcome)]
     assert_equal expected, Author.preload(:popular_categorized_posts_by_default_desc).find(author.id).popular_categorized_posts_by_default_desc
     assert_equal expected, Author.preload(:popular_categorized_posts_reordered_by_default_desc).find(author.id).popular_categorized_posts_reordered_by_default_desc
   end
 
-  def test_preload_has_many_through_with_default_order_keeps_the_explicit_order_of_the_through_association
+  def test_preload_has_many_through_with_fallback_order_keeps_the_explicit_order_of_the_through_association
     author = Author.create!(name: "Preload Test")
     expected = [posts(:welcome), posts(:sti_comments), posts(:thinking)]
     expected.each do |post|
@@ -1390,6 +1453,28 @@ class EagerAssociationTest < ActiveRecord::TestCase
 
     assert_equal expected, author.ordered_categorized_posts_by_default_desc.to_a
     assert_equal expected, Author.preload(:ordered_categorized_posts_by_default_desc).find(author.id).ordered_categorized_posts_by_default_desc
+  end
+
+  def test_preload_has_many_through_with_conditions_on_the_through_table_and_order_on_the_source_table
+    author = Author.create!(name: "Preload Test")
+    [categories(:technology), categories(:cooking), categories(:general)].each do |category|
+      Categorization.create!(author: author, post: posts(:welcome), category: category, special: true)
+    end
+    expected = [categories(:cooking), categories(:general), categories(:technology)]
+
+    assert_equal expected, author.special_categories_by_name.to_a
+    assert_equal expected, Author.preload(:special_categories_by_name).find(author.id).special_categories_by_name
+  end
+
+  def test_preload_has_many_through_with_conditions_on_the_through_and_source_tables_and_order_on_the_source_table
+    author = Author.create!(name: "Preload Test")
+    [categories(:technology), categories(:cooking), categories(:general)].each do |category|
+      Categorization.create!(author: author, post: posts(:welcome), category: category, special: true)
+    end
+    expected = [categories(:cooking), categories(:technology)]
+
+    assert_equal expected, author.special_categories_except_general_by_name.to_a
+    assert_equal expected, Author.preload(:special_categories_except_general_by_name).find(author.id).special_categories_except_general_by_name
   end
 
   def test_preload_has_many_through_with_source_type_ignores_other_types_in_loaded_through_records

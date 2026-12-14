@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "cases/helper"
-require "active_support/core_ext/object/with"
 require "support/deprecated_associations_test_helpers"
 require "models/attachment"
 require "models/developer"
@@ -36,6 +35,7 @@ require "models/club"
 require "models/cpk"
 require "models/person"
 require "models/car"
+require "models/bulb"
 require "models/sharded/blog"
 require "models/sharded/blog_post"
 require "models/sharded/comment"
@@ -545,6 +545,13 @@ class BelongsToAssociationsTest < ActiveRecord::TestCase
 
     ship = model.create!(developer: developers(:jamis))
     assert_equal developers(:jamis), ship.developer
+  end
+
+  def test_association_unscope_removes_default_scope_condition_when_joined_under_an_alias
+    post = PostWithWhereDefaultScope.create!(author: authors(:david), title: "title", body: "body", deleted_at: Time.now)
+    comment = CommentOnPostWithWhereDefaultScope.create!(body: "comment", post_id: post.id)
+
+    assert_equal [comment], CommentOnPostWithWhereDefaultScope.joins(:post_including_deleted).where(post_including_deleted: { id: post.id }).to_a
   end
 
   def test_default_scope_on_relations_is_not_cached
@@ -2363,6 +2370,15 @@ class BelongsToAssociationsTest < ActiveRecord::TestCase
 
     assert_equal(other_order.id, book.order_id)
   end
+
+  test "the association scope can't unscope the primary key of the associated model" do
+    Car.create!
+    car = Car.create!
+    bulb = Bulb.create!(name: "defaulty", car: car)
+
+    assert_equal car, bulb.car_with_unscoped_where
+    assert_equal car, Bulb.preload(:car_with_unscoped_where).find(bulb.id).car_with_unscoped_where
+  end
 end
 
 class BelongsToWithForeignKeyTest < ActiveRecord::TestCase
@@ -2404,7 +2420,7 @@ class AsyncBelongsToAssociationsTest < ActiveRecord::TestCase
       end
 
       assert_equal 1, events.size
-      assert_equal true, events.first.payload[:async]
+      assert_true events.first.payload[:async]
     end
   end
 end

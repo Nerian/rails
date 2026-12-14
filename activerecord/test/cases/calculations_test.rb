@@ -367,50 +367,50 @@ class CalculationsTest < ActiveRecord::TestCase
     assert_no_match(/ORDER BY/, queries.first)
   end
 
-  def test_count_with_default_order
-    posts = Post.default_order(:title)
+  def test_count_with_fallback_order
+    posts = Post.fallback_order(:title)
     queries = capture_sql { assert_equal 11, posts.count }
 
     assert_equal 1, queries.length
     assert_no_match(/ORDER BY/, queries.first)
-    assert_equal [Post.arel_table[:title].asc], posts.default_order_values
+    assert_equal [Post.arel_table[:title].asc], posts.fallback_order_values
   end
 
-  def test_sum_with_default_order
-    queries = capture_sql { assert_equal 318, Account.default_order(:firm_id).sum(:credit_limit) }
+  def test_sum_with_fallback_order
+    queries = capture_sql { assert_equal 318, Account.fallback_order(:firm_id).sum(:credit_limit) }
 
     assert_equal 1, queries.length
     assert_no_match(/ORDER BY/, queries.first)
   end
 
-  def test_count_with_default_order_and_limit
-    queries = capture_sql { assert_equal 4, Account.default_order(:firm_id).limit(4).count }
+  def test_count_with_fallback_order_and_limit
+    queries = capture_sql { assert_equal 4, Account.fallback_order(:firm_id).limit(4).count }
 
     assert_equal 1, queries.length
     assert_no_match(/ORDER BY/, queries.first)
   end
 
-  def test_distinct_count_with_default_order_and_custom_select
-    accounts = Account.distinct.select(:credit_limit).default_order(:firm_id)
+  def test_distinct_count_with_fallback_order_and_custom_select
+    accounts = Account.distinct.select(:credit_limit).fallback_order(:firm_id)
     assert_equal 4, accounts.count(:all)
   end
 
-  def test_count_with_eager_loading_and_default_order
-    posts = Post.includes(:comments).references(:comments).default_order("comments.id")
+  def test_count_with_eager_loading_and_fallback_order
+    posts = Post.includes(:comments).references(:comments).fallback_order("comments.id")
     queries = capture_sql { assert_equal 11, posts.count }
 
     assert_equal 1, queries.length
     assert_no_match(/ORDER BY/, queries.first)
   end
 
-  def test_distinct_count_with_eager_loading_and_default_order_and_custom_select
-    posts = Post.includes(:comments).references(:comments).select(:id, :title).distinct.default_order("comments.id")
+  def test_distinct_count_with_eager_loading_and_fallback_order_and_custom_select
+    posts = Post.includes(:comments).references(:comments).select(:id, :title).distinct.fallback_order("comments.id")
     assert_equal 11, posts.count
   end
 
-  def test_grouped_count_preserves_default_order
+  def test_grouped_count_preserves_fallback_order
     queries = capture_sql do
-      assert_equal({ 9 => 1 }, Account.where.not(firm_id: nil).group(:firm_id).default_order(firm_id: :desc).limit(1).count)
+      assert_equal({ 9 => 1 }, Account.where.not(firm_id: nil).group(:firm_id).fallback_order(firm_id: :desc).limit(1).count)
     end
 
     assert_equal 1, queries.length
@@ -506,6 +506,17 @@ class CalculationsTest < ActiveRecord::TestCase
     assert_equal(1, Cpk::Book.where(author_id: book.author_id, id: book.id).count)
   end
 
+  def test_distinct_count_for_a_composite_primary_key_model
+    assert_equal(Cpk::Book.count, Cpk::Book.distinct.count)
+
+    book = cpk_books(:cpk_great_author_first_book)
+    assert_equal(1, Cpk::Book.where(author_id: book.author_id, id: book.id).distinct.count)
+  end
+
+  def test_distinct_count_with_limit_for_a_composite_primary_key_model
+    assert_equal(2, Cpk::Book.distinct.limit(2).count)
+  end
+
   def test_group_by_count_for_a_composite_primary_key_model
     book = cpk_books(:cpk_great_author_first_book)
     expected = { book.author_id => Cpk::Book.where(author_id: book.author_id).count }
@@ -589,6 +600,13 @@ class CalculationsTest < ActiveRecord::TestCase
     assert_equal 105, c[6]
     assert_equal 60,  c[2]
   end
+
+  def test_should_group_by_field_of_common_table_expression
+    relation = Topic.with(read_topics: Topic.select("id AS topic_id", :last_read)).joins(:read_topics)
+
+    assert_equal({ nil => 4, Date.new(2004, 4, 15) => 1 }, relation.group("read_topics.last_read").count)
+    assert_equal({ [nil, true] => 4, [Date.new(2004, 4, 15), false] => 1 }, relation.group("read_topics.last_read", :approved).count)
+  end if ActiveRecord::Base.lease_connection.supports_common_table_expressions?
 
   def test_should_calculate_grouped_with_longer_field
     field = "a" * Account.lease_connection.max_identifier_length
@@ -1048,6 +1066,14 @@ class CalculationsTest < ActiveRecord::TestCase
 
     assert_equal expected, actual
   end
+
+  def test_pluck_type_cast_with_field_of_common_table_expression
+    topic = topics(:first)
+    relation = Topic.with(read_topics: Topic.select("id AS topic_id", :last_read)).joins(:read_topics).where(id: topic.id)
+
+    assert_equal [Date.new(2004, 4, 15)], relation.pluck("read_topics.last_read")
+    assert_equal Date.new(2004, 4, 15), relation.pick("read_topics.last_read")
+  end if ActiveRecord::Base.lease_connection.supports_common_table_expressions?
 
   def test_pluck_type_cast_with_joins_without_table_name_qualified_column
     assert_pluck_type_cast_without_table_name_qualified_column(AuthorAddress.joins(author: :books))

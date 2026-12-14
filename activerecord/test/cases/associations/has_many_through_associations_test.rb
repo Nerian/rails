@@ -806,7 +806,7 @@ class HasManyThroughAssociationsTest < ActiveRecord::TestCase
       posts(:thinking).people.where(readers: { skimmer: true }).create(first_name: "Jeb")
     end
     reader = posts(:thinking).readers.last
-    assert_equal true, reader.skimmer
+    assert_true reader.skimmer
   end
 
   def test_associate_with_create_and_no_options
@@ -1270,10 +1270,30 @@ class HasManyThroughAssociationsTest < ActiveRecord::TestCase
   end
 
   def test_has_many_through_polymorphic_with_rewhere
+    message = /conditions tying the records to the owner on `taggings.taggable_type` of the `TaggedPost#(tags|taggings)` association/
+    ActiveRecord.with(association_scope_keeps_owner_conditions: false) do
+      post = TaggedPost.create!(title: "Tagged", body: "Post")
+      tag = assert_deprecated(message, ActiveRecord.deprecator) { post.tags.create!(name: "Tag") }
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal [tag], post.tags.reload.to_a
+      end
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal [tag], TaggedPost.preload(:tags).last.tags
+      end
+      assert_deprecated(message, ActiveRecord.deprecator) do
+        assert_equal [tag], TaggedPost.eager_load(:tags).last.tags
+      end
+    end
+  end
+
+  def test_has_many_through_polymorphic_with_rewhere_keeps_the_polymorphic_type
     post = TaggedPost.create!(title: "Tagged", body: "Post")
-    tag = post.tags.create!(name: "Tag")
-    assert_equal [tag], TaggedPost.preload(:tags).last.tags
-    assert_equal [tag], TaggedPost.eager_load(:tags).last.tags
+    tag = Tag.create!(name: "Tag")
+    Tagging.create!(taggable: post, tag: tag).update_columns(taggable_type: "TaggedPost")
+
+    assert_empty post.tags
+    assert_empty TaggedPost.preload(:tags).find(post.id).tags
+    assert_empty TaggedPost.eager_load(:tags).find(post.id).tags
   end
 
   def test_has_many_through_polymorphic_with_primary_key_option
@@ -1362,7 +1382,7 @@ class HasManyThroughAssociationsTest < ActiveRecord::TestCase
     member = members(:groucho)
     club   = member.clubs.create!
 
-    assert_equal true, club.reload.membership.favorite
+    assert_true club.reload.membership.favorite
   end
 
   def test_deleting_from_has_many_through_a_belongs_to_should_not_try_to_update_counter
@@ -1607,6 +1627,16 @@ class HasManyThroughAssociationsTest < ActiveRecord::TestCase
     CommentOnPostWithWhereDefaultScope.create!(body: "hi!", post: deleted_post, deleted_at: Time.now)
 
     assert_equal 2, author.comments_on_posts_with_where_default_scope.count
+  end
+
+  def test_has_many_through_applies_join_model_default_scope_to_aliased_table
+    root = CommentOnPostWithWhereDefaultScope.create!(post_id: 1, body: "root")
+    child = CommentOnPostWithWhereDefaultScope.create!(post_id: 1, body: "child", parent: root)
+    deleted_child = CommentOnPostWithWhereDefaultScope.create!(post_id: 1, body: "deleted child", parent: root, deleted_at: Time.now)
+    grandchild = CommentOnPostWithWhereDefaultScope.create!(post_id: 1, body: "grandchild", parent: child)
+    CommentOnPostWithWhereDefaultScope.create!(post_id: 1, body: "grandchild of deleted child", parent: deleted_child)
+
+    assert_equal [grandchild], root.grandchildren.to_a
   end
 
   def test_has_many_through_add_with_sti_middle_relation

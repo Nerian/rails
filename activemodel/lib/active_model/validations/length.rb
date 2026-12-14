@@ -74,8 +74,9 @@ module ActiveModel
 
     module HelperMethods
       # Validates that the specified attributes match the length restrictions
-      # supplied. Only one constraint option can be used at a time apart from
-      # `:minimum` and `:maximum` that can be combined together:
+      # supplied. The `:is`, `:minimum`, and `:maximum` options can be combined,
+      # and each one is checked separately. `:in` and `:within` are shorthand for
+      # `:minimum` and `:maximum`, and take precedence over them:
       #
       # ```
       # class Person < ActiveRecord::Base
@@ -121,7 +122,7 @@ module ActiveModel
       #   `too_long`/`too_short`/`wrong_length` message.
       #
       # There is also a list of default options supported by every validator:
-      # `:if`, `:unless`, `:on`, and `:strict`.
+      # `:if`, `:unless`, `:on`, `:except_on`, and `:strict`.
       # See ActiveModel::Validations::ClassMethods#validates for more information.
       def validates_length_of(*attr_names)
         validates_with LengthValidator, _merge_attributes(attr_names)

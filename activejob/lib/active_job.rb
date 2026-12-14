@@ -47,10 +47,12 @@ module ActiveJob
     autoload :Continuation
     autoload :Serializers
     autoload :ConfiguredJob
+    autoload :ErrorContext
   end
 
   autoload :TestCase
   autoload :TestHelper
+  autoload :ActionMailerTestHelper
 
   ##
   # :singleton-method: verbose_enqueue_logs

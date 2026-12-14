@@ -109,6 +109,7 @@ module ActionView
             object_path
           end
         end
+        module_function :merge_prefix_into_object_path
     end
 
     class RenderedCollection # :nodoc:
@@ -154,7 +155,7 @@ module ActionView
         template.format
       end
 
-      EMPTY_SPACER = new("", nil)
+      EMPTY_SPACER = new("", nil).freeze
     end
 
     private

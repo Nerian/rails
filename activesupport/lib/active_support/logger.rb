@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "active_support/core_ext/object/try"
 require "active_support/logger_silence"
 require "logger"
 
@@ -7,7 +8,7 @@ module ActiveSupport
   class Logger < ::Logger
     include LoggerSilence
 
-    # Returns true if the logger destination matches one of the sources
+    # Returns `true` if the logger destination matches one of the sources
     #
     # ```
     # logger = Logger.new(STDOUT)
@@ -18,6 +19,8 @@ module ActiveSupport
     # ActiveSupport::Logger.logger_outputs_to?(logger, '/var/log/rails.log')
     # # => true
     # ```
+    #
+    #: (::Logger | BroadcastLogger, *top) -> bool
     def self.logger_outputs_to?(logger, *sources)
       loggers = if logger.is_a?(BroadcastLogger)
         logger.broadcasts

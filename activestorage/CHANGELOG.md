@@ -1,3 +1,110 @@
+*   Allow configuring a key prefix for blobs.
+
+    A global prefix applies to every blob key:
+
+    ```ruby
+    config.active_storage.blob_prefix = "active_storage"
+    # => active_storage/<random_key>
+    ```
+
+    `has_one_attached` and `has_many_attached` accept a `:prefix` option, which
+    can be a string or a proc called with the record (and the attachable, if it
+    accepts a second argument) when the record is saved. It is appended after
+    the global prefix:
+
+    ```ruby
+    class User < ApplicationRecord
+      belongs_to :tenant
+      has_one_attached :avatar, prefix: ->(user) { user.tenant_id }
+    end
+    # => active_storage/42/<random_key>
+    ```
+
+    Blobs created by direct uploads aren't attached yet, so they use
+    `config.active_storage.direct_upload_prefix` instead, which subclasses of
+    `ActiveStorage::DirectUploadsController` can override per request:
+
+    ```ruby
+    class DirectUploadsController < ActiveStorage::DirectUploadsController
+      private
+        def direct_upload_prefix
+          [ super, Current.account.id ]
+        end
+    end
+    ```
+
+    Variants and preview images are now stored under the same prefix as their
+    blob. This also applies to blobs created with a custom `key:` containing a
+    `/`: their new variants are stored next to them, instead of at the top level.
+
+    *Gonzalo Rodríguez-Baltanás Díaz*
+
+*   Fix subclasses missing `has_one_attached` and `has_many_attached` attachments added to their parent class later.
+
+    A subclass that had already declared an attachment of its own did not see
+    attachments declared on its parent afterwards, so attaching a file to them
+    on the subclass raised `NoMethodError` and their options were ignored.
+
+    *Carlos Daniel Pohlod*
+
+*   Save the blob before writing its file in `ActiveStorage::Blob.compose`.
+
+    `compose` wrote the composed file to the service and then saved the blob.
+    If the save failed, the file stayed in the service with no blob referring
+    to it, and a custom `key` already used by another blob replaced that
+    blob's file. The blob is now saved first, as in `create_and_upload!`, and
+    nothing is written if the save fails. If the write fails, the saved blob
+    remains, as it does when an upload fails.
+
+    *Gannon McGibbon*
+
+*   Prevent caches from storing errors from Active Storage proxy downloads.
+
+    A cache could store a 404 before an upload completed and continue to serve
+    it after the file became available. Active Storage now sends
+    `Cache-Control: no-store` if the download fails before Rails commits the
+    response.
+
+    *Joseph Izaguirre*
+
+*   Allow variants of blobs the image processor cannot transform.
+
+    Transformers registered in `config.active_storage.transformers` are asked whether they accept a
+    blob, the way previewers already are. A blob accepted by one is variable, so `variant` and
+    `representation` work for media types that are not images. Such a variant defaults to the blob's
+    own format rather than to PNG.
+
+        # lib/audio_transformer.rb
+        class AudioTransformer < ActiveStorage::Transformers::Transformer
+          def self.accept?(blob)
+            blob.content_type.start_with?("audio/")
+          end
+
+          private
+            def process(file, format:)
+              # ...
+            end
+        end
+
+        # config/application.rb
+        require_relative "../lib/audio_transformer" # to resolve AudioTransformer
+        config.active_storage.transformers = [ AudioTransformer ]
+
+    Images remain governed by `ActiveStorage.variable_content_types` and the transformer configured
+    by `config.active_storage.variant_processor`.
+
+    `ActiveStorage::Variation#transform` now takes an optional `transformer:` keyword argument,
+    which defaults to `ActiveStorage.variant_transformer`.
+
+    *Julian Rubisch*
+
+*   Add `ActiveStorage::Blob#pdf?`
+
+    Returns true if the content type is "application/pdf" or a PDF-based file
+    like Illustrator.
+
+    *Petrik de Heus*
+
 *   Preserve committed proxy responses when a storage error interrupts a
     streamed download.
 

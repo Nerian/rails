@@ -104,18 +104,18 @@ module ActiveSupport
     end
 
     test "emitting? reports whether any subscriber would consume the event" do
-      assert @reporter.emitting?("some.event")
-      assert @reporter.emitting?(:some_event)
-      assert_not EventReporter.new(raise_on_error: true).emitting?("some.event")
-      assert_not EventReporter.new(SilencedSubscriber.new, raise_on_error: true).emitting?("some.event")
+      assert_true @reporter.emitting?("some.event")
+      assert_true @reporter.emitting?(:some_event)
+      assert_false EventReporter.new(raise_on_error: true).emitting?("some.event")
+      assert_false EventReporter.new(SilencedSubscriber.new, raise_on_error: true).emitting?("some.event")
     end
 
     test "emitting? honors subscription filters" do
       reporter = EventReporter.new(raise_on_error: true)
       reporter.subscribe(@subscriber) { |event| event[:name].start_with?("user.") }
 
-      assert reporter.emitting?("user.created")
-      assert_not reporter.emitting?("order.created")
+      assert_true reporter.emitting?("user.created")
+      assert_false reporter.emitting?("order.created")
     end
 
     test "#subscribe" do
@@ -691,6 +691,20 @@ module ActiveSupport
       @reporter.set_context(shop_id: 123, user_id: 456)
       @reporter.clear_context
       assert_equal({}, @reporter.context)
+    end
+
+    test "#with_context_and_tags runs the block with exactly the given context and tags" do
+      @reporter.set_context(stale: true)
+
+      @reporter.tagged(:stale) do
+        @reporter.with_context_and_tags({ user_id: 123 }, { export: true }) do
+          assert_equal({ user_id: 123 }, @reporter.context)
+          assert_equal({ export: true }, TagStack.tags)
+        end
+
+        assert_equal({}, @reporter.context)
+        assert_equal({ stale: true }, TagStack.tags)
+      end
     end
 
     test "#notify includes context in event" do

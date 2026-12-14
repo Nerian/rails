@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "active_support/core_ext/string/filters"
 require "active_support/inspect_backport"
 
 module ActiveModel
@@ -17,7 +18,7 @@ module ActiveModel
       return message if attribute == :base
 
       base_class = base.class
-      attribute = attribute.is_a?(Symbol) ? attribute.name : attribute.to_s
+      attribute = attribute.to_s
 
       if i18n_customize_full_message && base_class.respond_to?(:i18n_scope)
         attribute = attribute.remove(/\[\d+\]/)
@@ -79,8 +80,8 @@ module ActiveModel
 
       if base.class.respond_to?(:i18n_scope)
         i18n_scope = base.class.i18n_scope
-        i18n_scope = i18n_scope.is_a?(Symbol) ? i18n_scope.name : i18n_scope.to_s
-        attribute = attribute.is_a?(Symbol) ? attribute.name : attribute.to_s
+        i18n_scope = i18n_scope.to_s
+        attribute = attribute.to_s
         attribute = attribute.remove(/\[\d+\]/) if attribute.include?("[")
 
         defaults = []
@@ -90,10 +91,14 @@ module ActiveModel
         end
         defaults << :"#{i18n_scope}.errors.messages.#{type}"
 
-        catch(:exception) do
-          translation = I18n.translate(defaults.first, **options, default: defaults.drop(1), throw: true)
-          return translation unless translation.nil?
-        end unless options[:message]
+        unless options[:message]
+          [defaults.drop(1), [:"errors.attributes.#{attribute}.#{type}", :"errors.messages.#{type}"]].each do |other_keys|
+            catch(:exception) do
+              translation = I18n.translate(defaults.first, **options, default: other_keys, throw: true)
+              return translation unless translation.nil?
+            end
+          end
+        end
       else
         defaults = []
       end

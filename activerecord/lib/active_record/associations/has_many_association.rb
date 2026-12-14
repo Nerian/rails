@@ -26,33 +26,20 @@ module ActiveRecord
 
         when :destroy
           # No point in executing the counter update since we're going to destroy the parent anyway
-          load_target.each { |t| t.destroyed_by_association = reflection }
-          destroy_all
+          with_destroyed_by_association(load_target) { destroy_all }
         when :destroy_async
-          load_target.each do |t|
-            t.destroyed_by_association = reflection
-          end
+          association_class = scope.model
+          primary_key_column = association_class.query_constraints_list || Array(association_class.primary_key)
 
-          unless target.empty?
-            association_class = target.first.class
-            if association_class.query_constraints_list
-              primary_key_column = association_class.query_constraints_list
-              ids = target.collect { |assoc| primary_key_column.map { |col| assoc.public_send(col) } }
-            else
-              primary_key_column = association_class.primary_key
-              ids = target.collect { |assoc| assoc.public_send(primary_key_column) }
-            end
-
-            ids.each_slice(owner.class.destroy_association_async_batch_size || ids.size) do |ids_batch|
-              enqueue_destroy_association(
-                owner_model_name: owner.class.to_s,
-                owner_id: owner.id,
-                association_class: reflection.klass.to_s,
-                association_ids: ids_batch,
-                association_primary_key_column: primary_key_column,
-                ensuring_owner_was_method: options.fetch(:ensuring_owner_was, nil)
-              )
-            end
+          each_destroy_async_batch(scope, primary_key_column) do |batch_ids|
+            enqueue_destroy_association(
+              owner_model_name: owner.class.to_s,
+              owner_id: owner.id,
+              association_class: association_class.to_s,
+              association_ids: batch_ids,
+              association_primary_key_column: primary_key_column,
+              ensuring_owner_was_method: options.fetch(:ensuring_owner_was, nil)
+            )
           end
         else
           delete_all
@@ -65,6 +52,20 @@ module ActiveRecord
       end
 
       private
+        def each_destroy_async_batch(relation, primary_key, &block)
+          batch_size = owner.class.destroy_association_async_batch_size
+
+          if relation.limit_value || !batch_size
+            ids = relation.pluck(*primary_key)
+            ids.each_slice(batch_size || ids.size, &block) unless ids.empty?
+          else
+            relation = relation.except(:order, :fallback_order)
+            relation.in_batches(of: batch_size || relation.count, cursor: primary_key) do |batch|
+              yield batch.pluck(*primary_key)
+            end
+          end
+        end
+
         # Returns the number of records in this collection.
         #
         # If the association has a counter cache it gets that value. Otherwise
@@ -87,8 +88,9 @@ module ActiveRecord
 
           # If there's nothing in the database, @target should only contain new
           # records or be an empty array. This is a documented side-effect of
-          # the method that may avoid an extra SELECT.
-          if count == 0
+          # the method that may avoid an extra SELECT. A cached counter can be
+          # stale or not selected, so only a count from the database is used.
+          if count == 0 && !reflection.has_active_cached_counter?
             target.select!(&:new_record?)
             loaded!
           end

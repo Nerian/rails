@@ -1,3 +1,146 @@
+*   Close the response body when the router passes a cascaded response.
+
+    When a route's application answered with an `X-Cascade: "pass"` header,
+    the router moved on to the next matching route and discarded that
+    response without closing its body. A body whose `close` releases a
+    resource — such as the mutex held by `Rack::Lock` in a mounted engine's
+    own middleware stack — was then never released. The router now closes a
+    passed response's body before continuing, as the Rack SPEC requires for a
+    body that is not sent to the server.
+
+    *Gannon McGibbon*
+
+*   Reject the `DEL` control character (`0x7F`) in `redirect_to` URLs.
+
+    `ActionController::Redirecting::ILLEGAL_HEADER_VALUE_REGEX` matched the
+    control characters that RFC 7230 §3.2.6 excludes from HTTP header field
+    values, but omitted `DEL` (`0x7F`), which that section also excludes. A
+    `redirect_to` to a URL containing `DEL` now raises
+    `ActionController::Redirecting::UnsafeRedirectError`, as the other control
+    characters already did.
+
+    *Gannon McGibbon*
+
+*   Allow `content_security_policy_report_only` to accept a block, so a
+    `Content-Security-Policy-Report-Only` header can be sent alongside the
+    `Content-Security-Policy` header.
+
+    Fixes #40452.
+
+    *Shaun Russell*
+
+*   Add `app:` to `ActionDispatch::SystemTestCase.served_by` to serve another
+    Rack application in system tests.
+
+    ```ruby
+    class ApplicationSystemTestCase < ActionDispatch::SystemTestCase
+      served_by app: Rack::Builder.new {
+        map("/tiles") { run Rack::Files.new(Rails.root.join("test/fixtures/files/tiles")) }
+        run Rails.application
+      }
+    end
+    ```
+
+    Unlike an app set with `Capybara.app=`, its responses finish before the
+    test is torn down. `served_by` no longer requires both `:host` and `:port`.
+
+    *Rafael Mendonça França*
+
+*   System tests wait for streaming responses to finish before tearing down.
+
+    A response that was still streaming when its test ended, like an
+    `ActionController::Live` action, kept running after the test released
+    its database connection. Its writes were committed outside the test
+    transaction or showed up in the next test.
+
+    *Rafael Mendonça França*
+
+*   Fix per-form CSRF tokens for forms with a relative action.
+
+    The token of a form such as `form_with url: "search"` was generated for the
+    action appended to the path of the current request. A browser resolves the
+    action against the URL of the page instead, so from `/posts` the form is
+    submitted to `/search`, not `/posts/search`, and the token failed
+    verification there. The action is now resolved against the path of the
+    page, including `./` and `../` segments.
+
+    *Singye Dorji*
+
+*   Filter `rack.request.form_pairs` from `ActionDispatch::Request#filtered_env`.
+
+    Since Rack 3, the parsed form body is cached in the env as `rack.request.form_pairs`,
+    which `filter_parameters` did not apply to, so raw POST data could show up in
+    error pages and exception notifications.
+
+    *Joe Francis*
+
+*   Deprecate a blank `password:` in `http_basic_authenticate_with` and
+    `http_basic_authenticate_or_request_with`.
+
+    A blank password, such as the result of `ENV["PASSWORD"].to_s` when the
+    variable is not set, lets any request that sends the configured name with
+    an empty password authenticate.
+
+    ```ruby
+    http_basic_authenticate_with name: "admin", password: ENV["PASSWORD"].to_s
+    # DEPRECATION WARNING: Passing a blank `password:` to `http_basic_authenticate_with` is deprecated ...
+    ```
+
+    In Rails 8.3, both methods raise an `ArgumentError` for a blank password.
+
+    *Jesse Waites*
+
+*   Check the keys of JSON request parameters for valid encoding, as query string and form keys are.
+
+    *Darron Schall*
+
+*   Correctly parse escaped characters in quoted `Accept` header parameters.
+
+    Fixes #33980.
+
+    *Masaki Ozawa*
+
+*   The Active Record railtie prevents `ActionController::Live` streams from using the request's query cache.
+
+    Since the query cache state moved to `IsolatedExecutionState`, the streaming
+    thread inherited the request's query cache, so repeated reads inside a stream
+    returned stale results.
+
+    *Cestercian*
+
+*   Give `ActionController::Live` actions the event reporter context and tags of their request.
+
+    Live actions run on a pooled thread, which kept the `Rails.event` context and
+    tags of the request that created it. Events from later requests on that
+    thread had another user's context, and context set by the request itself
+    was missing.
+
+    *Bruno Costanzo*
+
+*   Raise `ActionController::BadRequest` for every `Rack::BadRequest` error raised while parsing request parameters.
+
+    `ActionDispatch::Request#POST` only converted three explicit Rack errors into
+    `ActionController::BadRequest`. Other malformed-body errors that Rack tags with
+    `Rack::BadRequest`, such as `Rack::Multipart::BoundaryTooLongError` or
+    `Rack::Multipart::MultipartPartLimitError`, escaped as 500s instead of 400s.
+
+    *Navid Emad*
+
+*   Patch Rack to prevent submitting requested parameters encoded in arbitrary encodings.
+
+    This is a part of the HTTP specification that has little to no legitimate use
+    but has been used several times in exploit chains targetting Rails applications.
+
+    Rails now patches Rack by default to disable that dangerous behavior.
+
+    It is likely that Rack 4.0 will make this the default.
+
+    In the unlikely case that your application do depend on that behavior, you
+    can prevent the patch from being applied by setting
+    `config.action_dispatch.allow_rack_multipart_encoding = true`.
+
+    *Jean Boussier*
+
 *   Apply `config.action_dispatch.cookies_same_site_protection` to every session
     store.
 

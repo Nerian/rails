@@ -76,6 +76,12 @@ class DurationTest < ActiveSupport::TestCase
     assert_in_delta 12.0, 1.year.in_months
   end
 
+  def test_in_quarters
+    assert_in_delta 1.0, 3.months.in_quarters
+    assert_in_delta 4.0, 1.year.in_quarters
+    assert_in_delta 0.46, 6.weeks.in_quarters
+  end
+
   def test_in_years
     assert_in_delta 0.082, 30.days.in_years
     assert_in_delta 1.0, 365.days.in_years
@@ -671,6 +677,28 @@ class DurationTest < ActiveSupport::TestCase
     expectations.each do |expected_output, duration|
       assert_equal expected_output, duration.iso8601, expected_output.inspect
       assert_equal duration, ActiveSupport::Duration.parse(duration.iso8601), expected_output.inspect
+    end
+  end
+
+  def test_iso8601_output_carries_fractions_into_smaller_parts
+    time = Time.utc(2026, 1, 31, 12)
+    expectations = [
+      ["PT1H45M",     1.5.hours + 15.minutes        ],
+      ["PT40S",       0.5.minutes + 10.seconds      ],
+      ["P1DT14H",     1.5.days + 2.hours            ],
+      ["P1DT6H1M",    1.25.days + 1.minute          ],
+      ["P17DT15H",    2.5.weeks + 3.hours           ],
+      ["P1Y1DT13H",   1.year + 1.5.days + 1.hour    ],
+      ["P-1DT-14H",   -1.5.days - 2.hours           ],
+      ["PT-1H-45M",   -(1.5.hours + 15.minutes)     ],
+      ["PT1H30M0.5S", Rational(3, 2).hours + 0.5.seconds],
+      ["P1.5D",       1.5.days                      ],
+      ["P1DT1.5H",    1.day + 1.5.hours             ],
+    ]
+    expectations.each do |expected_output, duration|
+      assert_equal expected_output, duration.iso8601, expected_output.inspect
+      assert_equal duration, ActiveSupport::Duration.parse(duration.iso8601), expected_output.inspect
+      assert_equal time + duration, time + ActiveSupport::Duration.parse(duration.iso8601), expected_output.inspect
     end
   end
 

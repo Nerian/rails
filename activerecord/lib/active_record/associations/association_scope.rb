@@ -24,13 +24,13 @@ module ActiveRecord
         scope = klass.unscoped
         owner = association.owner
         routes ||= reflection.association_route_chain(origin_class: owner.class, destination_class: klass)
-        chain = get_chain(reflection, association, scope.alias_tracker, routes)
+        chain = get_chain(reflection, association, scope, routes)
 
         extensions = reflection.extensions
         scope.extending!(extensions) unless extensions.empty?
 
         scope = add_constraints(scope, owner, chain)
-        scope.default_order!(reflection.options[:default_order]) if reflection.options[:default_order].present?
+        scope.fallback_order!(reflection.options[:fallback_order]) if reflection.options[:fallback_order].present?
         scope.limit!(1) unless reflection.collection?
         scope
       end
@@ -42,9 +42,12 @@ module ActiveRecord
           Arel::Nodes::LeadingJoin.new(table, Arel::Nodes::On.new(constraint))
         end
 
+        # Returns the scope with the conditions that tie the records to the owner,
+        # and the key conditions among them.
         def last_chain_scope(scope, reflection, owner)
           table = reflection.aliased_table
           route = reflection.association_route
+          where_clause = scope.where_clause
 
           route.each_constraint do |origin_column, destination_column|
             value = value_reader.call(owner, origin_column)
@@ -56,11 +59,13 @@ module ActiveRecord
             scope = apply_scope(scope, table, destination_column, value)
           end
 
+          key_clause = scope.where_clause - where_clause
+
           route.destination_fixed_values.each do |column, value|
             scope = apply_scope(scope, table, column, value)
           end
 
-          scope
+          [scope, key_clause]
         end
 
         def next_chain_scope(scope, reflection, next_reflection)
@@ -99,13 +104,15 @@ module ActiveRecord
           def all_includes(&); nil; end
         end
 
-        def get_chain(reflection, association, tracker, routes)
+        def get_chain(reflection, association, scope, routes)
           name = reflection.name
           chain = []
+          tracker = nil
           reflection.chain.zip(routes) do |refl, route|
             if chain.empty?
               chain << Reflection::RuntimeReflection.new(reflection, association, route)
             else
+              tracker ||= scope.alias_tracker
               aliased_table = tracker.aliased_table_for(refl.klass.arel_table) do
                 refl.alias_candidate(name)
               end
@@ -116,11 +123,14 @@ module ActiveRecord
         end
 
         def add_constraints(scope, owner, chain)
-          scope = last_chain_scope(scope, chain.last, owner)
+          where_clause = scope.where_clause
+          scope, key_clause = last_chain_scope(scope, chain.last, owner)
 
           chain.each_cons(2) do |reflection, next_reflection|
             scope = next_chain_scope(scope, reflection, next_reflection)
           end
+
+          fixed_clause = scope.where_clause - where_clause - key_clause
 
           chain_head = chain.first
           chain.reverse_each do |reflection|
@@ -147,7 +157,19 @@ module ActiveRecord
               scope.unscope!(*item.table_name_qualified_unscope_values)
               scope.where_clause += item.where_clause
               scope.order_values = item.order_values | scope.order_values
-              scope.default_order_values = item.default_order_values | scope.default_order_values
+              scope.fallback_order_values = item.fallback_order_values | scope.fallback_order_values
+            end
+          end
+
+          chain.first.keep_owner_conditions(scope, key_clause, fixed_clause)
+
+          # The STI type conditions of the other klasses in the chain, added
+          # after the association scope like the target klass's one from
+          # `klass.unscoped`, so that the association scope doesn't remove them.
+          chain.drop(1).each do |reflection|
+            klass = reflection.klass
+            if klass.finder_needs_type_condition?
+              scope._where!(klass.send(:type_condition, reflection.aliased_table))
             end
           end
 

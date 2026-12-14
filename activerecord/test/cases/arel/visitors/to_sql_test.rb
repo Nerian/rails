@@ -19,6 +19,16 @@ module Arel
         assert_like "?", sql
       end
 
+      test "locking resolves the :update lock strength" do
+        assert_like "FOR UPDATE", compile(Nodes::Lock.new(:update))
+      end
+
+      test "locking raises for an unknown lock strength" do
+        error = assert_raises(ArgumentError) { compile(Nodes::Lock.new(:nonsense)) }
+        assert_match(/Unknown lock strength :nonsense/, error.message)
+        assert_match(/:update/, error.message)
+      end
+
       test "the to_sql visitor does not quote BindParams used as part of a ValuesList" do
         bp = Nodes::BindParam.new(1)
         values = Nodes::ValuesList.new([[bp]])
@@ -71,7 +81,7 @@ module Arel
         collector.retryable = true
         @visitor.accept(function, collector)
 
-        assert_equal false, collector.retryable
+        assert_false collector.retryable
       end
 
       test "the to_sql visitor should mark collector as non-retryable when visiting SQL literal" do
@@ -80,7 +90,7 @@ module Arel
         collector.retryable = true
         @visitor.accept(node, collector)
 
-        assert_equal false, collector.retryable
+        assert_false collector.retryable
       end
 
       test "the to_sql visitor should not change retryable if SQL literal is marked as retryable" do
@@ -101,7 +111,7 @@ module Arel
         collector.retryable = true
         @visitor.accept(node, collector)
 
-        assert_equal false, collector.retryable
+        assert_false collector.retryable
       end
 
       test "the to_sql visitor should mark collector as non-retryable when visiting bound SQL literal" do
@@ -110,7 +120,7 @@ module Arel
         collector.retryable = true
         @visitor.accept(node, collector)
 
-        assert_equal false, collector.retryable
+        assert_false collector.retryable
       end
 
       test "the to_sql visitor should mark collector as non-retryable when visiting insert statement node" do
@@ -119,7 +129,7 @@ module Arel
         collector.retryable = true
         @visitor.accept(statement, collector)
 
-        assert_equal false, collector.retryable
+        assert_false collector.retryable
       end
 
       test "the to_sql visitor should mark collector as non-retryable when visiting update statement node" do
@@ -128,7 +138,7 @@ module Arel
         collector.retryable = true
         @visitor.accept(statement, collector)
 
-        assert_equal false, collector.retryable
+        assert_false collector.retryable
       end
 
       test "the to_sql visitor should mark collector as non-retryable when visiting delete statement node" do
@@ -137,7 +147,16 @@ module Arel
         collector.retryable = true
         @visitor.accept(statement, collector)
 
-        assert_equal false, collector.retryable
+        assert_false collector.retryable
+      end
+
+      test "the to_sql visitor should mark collector as non-retryable when visiting lock node" do
+        node = Nodes::Lock.new(:update)
+        collector = Collectors::SQLString.new
+        collector.retryable = true
+        @visitor.accept(node, collector)
+
+        assert_false collector.retryable
       end
 
       test "the to_sql visitor should visit built-in functions" do
@@ -527,7 +546,7 @@ module Arel
 
         collector = Collectors::SQLString.new.tap { |c| c.preparable = true }
         @visitor.accept(node, collector)
-        assert_equal false, collector.preparable
+        assert_false collector.preparable
       end
 
       test "Nodes::In is preparable when a subselect" do
@@ -537,7 +556,7 @@ module Arel
 
         collector = Collectors::SQLString.new.tap { |c| c.preparable = true }
         @visitor.accept(node, collector)
-        assert_equal true, collector.preparable
+        assert_true collector.preparable
       end
 
       test "Nodes::InfixOperation should handle Multiplication" do
@@ -714,7 +733,7 @@ module Arel
 
         collector = Collectors::SQLString.new.tap { |c| c.preparable = true }
         @visitor.accept(node, collector)
-        assert_equal false, collector.preparable
+        assert_false collector.preparable
       end
 
       test "Nodes::NotIn is preparable when a subselect" do
@@ -724,7 +743,7 @@ module Arel
 
         collector = Collectors::SQLString.new.tap { |c| c.preparable = true }
         @visitor.accept(node, collector)
-        assert_equal true, collector.preparable
+        assert_true collector.preparable
       end
 
       test "Constants should handle true" do
@@ -858,6 +877,21 @@ module Arel
         assert_raises(NotImplementedError) do
           compile(core)
         end
+      end
+
+      test "distinct on is emulated with a window function" do
+        manager = Arel::SelectManager.new(@table)
+        manager.project(@table[:id], @table[:name].as("n"))
+        manager.distinct_on(@table[:name])
+        manager.order(@table[:name], @table[:id].desc)
+        manager.take(2)
+
+        assert_equal <<~SQL.squish, compile(manager.ast)
+          SELECT __ar_column_0 AS "id", __ar_column_1 AS n FROM (SELECT "users"."id" AS __ar_column_0, "users"."name" AS __ar_column_1,
+          ROW_NUMBER() OVER (PARTITION BY "users"."name" ORDER BY "users"."name", "users"."id" DESC) AS __ar_row_number__,
+          ROW_NUMBER() OVER (ORDER BY "users"."name", "users"."id" DESC) AS __ar_order__ FROM "users") __ar_distinct_on__
+          WHERE __ar_row_number__ = 1 ORDER BY __ar_order__ LIMIT 2
+        SQL
       end
 
       test "Nodes::Regexp raises not implemented error" do

@@ -229,7 +229,7 @@ module ActiveRecord
     # [#<Person id:4>, #<Person id:3>, #<Person id:2>]
     # ```
     def last(limit = nil)
-      return find_last(limit) if loaded? || has_limit_or_offset?
+      return find_last(limit) if loaded? || has_limit_or_offset? || distinct_on_values.any?
 
       result = ordered_relation.limit(limit)
       result = result.reverse_order!
@@ -480,9 +480,9 @@ module ActiveRecord
         conditions = sanitize_forbidden_attributes(conditions)
 
         if distinct_value && offset_value
-          relation = except(:order, :default_order).limit!(1)
+          relation = except(:order, :fallback_order).limit!(1)
         else
-          relation = except(:select, :distinct, :order, :default_order)._select!(ONE_AS_ONE_LITERAL).limit!(1)
+          relation = except(:select, :distinct, :order, :fallback_order)._select!(ONE_AS_ONE_LITERAL).limit!(1)
         end
 
         case conditions
@@ -583,7 +583,7 @@ module ActiveRecord
       end
 
       def find_some(ids)
-        return find_some_ordered(ids) unless order_values.present?
+        return find_some_ordered(ids) unless effective_order_values.present?
 
         expected_size =
           if limit_value && ids.size > limit_value
@@ -678,7 +678,7 @@ module ActiveRecord
         else
           relation = ordered_relation
 
-          if relation.order_values.empty? || relation.has_limit_or_offset?
+          if relation.order_values.empty? || relation.has_limit_or_offset? || relation.distinct_on_values.any?
             relation.records[-index]
           else
             relation.reverse_order.offset(index - 1).first
@@ -692,8 +692,8 @@ module ActiveRecord
 
       def ordered_relation
         if order_values.empty?
-          if default_order_values.present?
-            return order(default_order_values)
+          if fallback_order_values.present?
+            return order(fallback_order_values)
           end
 
           order_columns = _order_columns

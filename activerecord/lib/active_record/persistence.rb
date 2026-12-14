@@ -510,6 +510,12 @@ module ActiveRecord
         becoming.errors.copy!(errors)
       end
 
+      @association_cache&.each do |name, assoc|
+        next unless assoc.loaded? && assoc.reflection.strict_loading?
+        next unless assoc.reflection.equal?(klass.reflect_on_association(name))
+        became.association(name).target = assoc.target
+      end
+
       became
     end
 
@@ -640,7 +646,7 @@ module ActiveRecord
       _raise_readonly_record_error if readonly?
 
       attributes = attributes.transform_keys do |key|
-        name = resolve_alias(key.is_a?(Symbol) ? key.name : key.to_s)
+        name = resolve_alias(key.to_s)
         verify_readonly_attribute(name) || name
       end
 

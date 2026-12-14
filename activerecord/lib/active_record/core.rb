@@ -608,6 +608,8 @@ module ActiveRecord
     ##
     def initialize_dup(other) # :nodoc:
       @attributes = init_attributes(other)
+      @destroyed_by_association = nil
+      @marked_for_destruction = false
 
       _run_initialize_callbacks
 
